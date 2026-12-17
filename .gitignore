@@ -13,5 +13,7 @@ $RECYCLE.BIN/
 # Extension private signing key & build staging (NEVER commit signing keys!)
 signing-key.pem
 *.pem
+.amo-credentials*
 .build-tmp/
+dist/
 .vscode/

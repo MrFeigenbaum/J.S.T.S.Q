@@ -57,13 +57,42 @@ function hasOtherAfkPortForTab(tabId, excludePort)
   return false;
 }
 
-function setTabAfkProtection(tabId, enabled)
+function storageSet(obj)
+{
+  return new Promise((resolve) => {
+    try
+    {
+      if (!chrome?.storage?.local?.set)
+      {
+        resolve();
+        return;
+      }
+      chrome.storage.local.set(obj, () => {
+        void chrome.runtime?.lastError;
+        resolve();
+      });
+    }
+    catch
+    {
+      resolve();
+    }
+  });
+}
+
+function setTabAutoDiscardable(tabId, autoDiscardable)
 {
   if (tabId == null) return;
   try
   {
-    chrome.tabs?.update?.(tabId, { autoDiscardable: !enabled }).catch(() => {});
+    const p = chrome.tabs?.update?.(tabId, { autoDiscardable }, () => { void chrome.runtime?.lastError; });
+    if (p && typeof p.catch === 'function') p.catch(() => {});
   } catch { }
+}
+
+function setTabAfkProtection(tabId, enabled)
+{
+  if (tabId == null) return;
+  setTabAutoDiscardable(tabId, !enabled);
   try
   {
     chrome.action?.setBadgeText?.({ tabId, text: enabled ? 'AFK' : '' });
@@ -105,7 +134,7 @@ if (typeof chrome !== 'undefined' && chrome.alarms?.onAlarm)
       try { port.postMessage({ type: 'AFK_TICK', ts }); } catch { }
       if (tabId != null)
       {
-        try { chrome.tabs?.update?.(tabId, { autoDiscardable: false }).catch(() => {}); } catch { }
+        setTabAutoDiscardable(tabId, false);
       }
     }
   });
@@ -343,20 +372,220 @@ async function ensureOffscreenDocument()
   }
 }
 
+function supportsOffscreenAudio()
+{
+  return Boolean(typeof chrome !== 'undefined' && chrome.offscreen?.createDocument);
+}
+
+function supportsDirectBgAudio()
+{
+  return !supportsOffscreenAudio() && typeof Audio !== 'undefined';
+}
+
+/* Direct HTML5 Audio engine used in Firefox/Safari background event pages (no chrome.offscreen) */
+let bgAudio = null;
+let bgAudioThemeId = 'postal';
+let bgAudioTargetVol = 0.35;
+let bgFadeTimer = null;
+let bgFadeSeq = 0;
+
+function ensureBgAudioElement()
+{
+  if (!bgAudio && typeof Audio !== 'undefined')
+  {
+    bgAudio = new Audio();
+    bgAudio.loop = true;
+    bgAudio.preload = 'auto';
+  }
+  return bgAudio;
+}
+
+function clampBgVol(v)
+{
+  const n = Number(v);
+  if (!Number.isFinite(n)) return bgAudioTargetVol;
+  return Math.max(0, Math.min(1, n));
+}
+
+function clearBgFade()
+{
+  if (bgFadeTimer !== null)
+  {
+    clearInterval(bgFadeTimer);
+    bgFadeTimer = null;
+  }
+}
+
+function fadeBgVolume(toVol, durationMs)
+{
+  clearBgFade();
+  const el = ensureBgAudioElement();
+  if (!el) return Promise.resolve(false);
+  const seq = ++bgFadeSeq;
+  const fromVol = el.volume;
+  const dest = clampBgVol(toVol);
+  if (durationMs <= 0 || Math.abs(dest - fromVol) < 0.005)
+  {
+    el.volume = dest;
+    return Promise.resolve(true);
+  }
+  const steps = Math.max(1, Math.round(durationMs / 20));
+  const stepMs = durationMs / steps;
+  let step = 0;
+  return new Promise((resolve) => {
+    bgFadeTimer = setInterval(() => {
+      if (seq !== bgFadeSeq)
+      {
+        clearBgFade();
+        resolve(false);
+        return;
+      }
+      step++;
+      const ratio = Math.min(1, step / steps);
+      el.volume = clampBgVol(fromVol + (dest - fromVol) * ratio);
+      if (step >= steps)
+      {
+        clearBgFade();
+        el.volume = dest;
+        resolve(true);
+      }
+    }, stepMs);
+  });
+}
+
+function getBgAudioState()
+{
+  const track = OST_TRACKS[bgAudioThemeId] || OST_TRACKS.postal;
+  return {
+    playing: Boolean(bgAudio && !bgAudio.paused && !bgAudio.ended && bgAudio.src),
+    themeId: bgAudioThemeId,
+    volume: bgAudioTargetVol,
+    title: track.title,
+    artist: track.artist
+  };
+}
+
+async function bgAudioPlay(themeId, volume)
+{
+  const el = ensureBgAudioElement();
+  if (!el) throw new Error('Audio API unavailable in background context');
+  const nextId = OST_TRACKS[themeId] ? themeId : bgAudioThemeId;
+  if (volume !== undefined && volume !== null)
+  {
+    bgAudioTargetVol = clampBgVol(volume);
+  }
+  const track = OST_TRACKS[nextId] || OST_TRACKS.postal;
+  const nextUrl = chrome.runtime.getURL(track.file);
+  const isSameTrack = bgAudioThemeId === nextId && el.src === nextUrl && !el.paused;
+  if (isSameTrack)
+  {
+    await fadeBgVolume(bgAudioTargetVol, 140);
+    return getBgAudioState();
+  }
+  bgAudioThemeId = nextId;
+  if (!el.paused && el.src)
+  {
+    const ok = await fadeBgVolume(0, 180);
+    if (!ok) return getBgAudioState();
+    el.pause();
+  }
+  if (el.src !== nextUrl)
+  {
+    el.src = nextUrl;
+    el.currentTime = 0;
+  }
+  el.volume = 0;
+  await el.play();
+  await fadeBgVolume(bgAudioTargetVol, 220);
+  return getBgAudioState();
+}
+
+async function bgAudioPause()
+{
+  if (bgAudio && !bgAudio.paused && bgAudio.src)
+  {
+    const ok = await fadeBgVolume(0, 150);
+    if (ok) bgAudio.pause();
+  }
+  return getBgAudioState();
+}
+
+function bgAudioStop()
+{
+  clearBgFade();
+  bgFadeSeq++;
+  if (bgAudio)
+  {
+    bgAudio.pause();
+    try { bgAudio.currentTime = 0; } catch { }
+  }
+  return getBgAudioState();
+}
+
+function bgAudioSetTheme(themeId)
+{
+  if (OST_TRACKS[themeId]) bgAudioThemeId = themeId;
+  return getBgAudioState();
+}
+
+function bgAudioSetVolume(volume)
+{
+  clearBgFade();
+  bgFadeSeq++;
+  bgAudioTargetVol = clampBgVol(volume);
+  if (bgAudio) bgAudio.volume = bgAudioTargetVol;
+  return getBgAudioState();
+}
+
+async function stopAllAudio()
+{
+  if (supportsOffscreenAudio())
+  {
+    await closeOffscreenDocument();
+  }
+  else
+  {
+    bgAudioStop();
+  }
+}
+
 async function hasOpenBrowserWindow()
 {
   try
   {
     if (chrome.windows?.getAll)
     {
-      const wins = await chrome.windows.getAll({ windowTypes: ['normal', 'popup', 'app', 'panel'] });
-      if (Array.isArray(wins) && wins.length > 0) return true;
-      return false;
+      const wins = await new Promise((resolve) => {
+        try
+        {
+          chrome.windows.getAll({}, (res) => {
+            if (chrome.runtime?.lastError) { resolve(null); return; }
+            resolve(Array.isArray(res) ? res : []);
+          });
+        }
+        catch { resolve(null); }
+      });
+      if (Array.isArray(wins))
+      {
+        return wins.some(w => w && w.type !== 'devtools');
+      }
     }
     if (chrome.tabs?.query)
     {
-      const tabs = await chrome.tabs.query({});
-      return Array.isArray(tabs) && tabs.length > 0;
+      const tabs = await new Promise((resolve) => {
+        try
+        {
+          chrome.tabs.query({}, (res) => {
+            if (chrome.runtime?.lastError) { resolve(null); return; }
+            resolve(Array.isArray(res) ? res : []);
+          });
+        }
+        catch { resolve(null); }
+      });
+      if (Array.isArray(tabs))
+      {
+        return tabs.length > 0;
+      }
     }
   }
   catch { }
@@ -439,12 +668,130 @@ async function handleAudioMessage(request)
     const alive = await hasOpenBrowserWindow();
     if (!alive)
     {
-      await closeOffscreenDocument();
+      await stopAllAudio();
       return { success: true, alive: false };
     }
     return { success: true, alive: true };
   }
 
+  /* Direct HTML5 Audio path for Firefox / Safari event pages (no chrome.offscreen API) */
+  if (!supportsOffscreenAudio())
+  {
+    if (!supportsDirectBgAudio())
+    {
+      return { success: true, state: buildFallbackAudioState(prefs, false) };
+    }
+    if (request.type === 'AUDIO_GET_STATE')
+    {
+      if (!getBgAudioState().playing && bgAudioThemeId !== prefs.themeId)
+      {
+        bgAudioSetTheme(prefs.themeId);
+      }
+      bgAudioTargetVol = prefs.volume;
+      return { success: true, state: getBgAudioState() };
+    }
+    if (request.type === 'AUDIO_PLAY')
+    {
+      const themeId = OST_TRACKS[request.themeId] ? request.themeId : prefs.themeId;
+      const volume = (request.volume !== undefined && request.volume !== null)
+        ? Math.max(0, Math.min(1, Number(request.volume) || 0))
+        : prefs.volume;
+      await storageSet({
+        jstsq_theme: themeId,
+        jstsq_music_enabled: true,
+        jstsq_music_user_paused: false,
+        jstsq_music_volume: volume
+      });
+      try
+      {
+        const state = await bgAudioPlay(themeId, volume);
+        return { success: true, state };
+      }
+      catch (err)
+      {
+        return { success: false, error: err?.message || 'Playback failed', state: getBgAudioState() };
+      }
+    }
+    if (request.type === 'AUDIO_AUTOSTART')
+    {
+      if (!(await hasOpenBrowserWindow()))
+      {
+        bgAudioStop();
+        return { success: true, state: buildFallbackAudioState(prefs, false) };
+      }
+      if (prefs.userPaused)
+      {
+        return await handleAudioMessage({ type: 'AUDIO_GET_STATE' });
+      }
+      const cur = getBgAudioState();
+      if (cur.playing && cur.themeId === prefs.themeId)
+      {
+        return { success: true, state: cur };
+      }
+      const playRes = await handleAudioMessage({
+        type: 'AUDIO_PLAY',
+        themeId: prefs.themeId,
+        volume: prefs.volume
+      });
+      if (!playRes?.success)
+      {
+        await storageSet({ jstsq_music_enabled: false });
+      }
+      return playRes;
+    }
+    if (request.type === 'AUDIO_PAUSE' || request.type === 'AUDIO_STOP')
+    {
+      await storageSet({
+        jstsq_music_enabled: false,
+        jstsq_music_user_paused: true
+      });
+      if (request.type === 'AUDIO_STOP')
+      {
+        return { success: true, state: bgAudioStop() };
+      }
+      return { success: true, state: await bgAudioPause() };
+    }
+    if (request.type === 'AUDIO_TOGGLE')
+    {
+      if (getBgAudioState().playing)
+      {
+        return await handleAudioMessage({ type: 'AUDIO_PAUSE' });
+      }
+      return await handleAudioMessage({
+        type: 'AUDIO_PLAY',
+        themeId: request.themeId || prefs.themeId,
+        volume: request.volume ?? prefs.volume
+      });
+    }
+    if (request.type === 'AUDIO_SET_THEME')
+    {
+      const themeId = OST_TRACKS[request.themeId] ? request.themeId : prefs.themeId;
+      await storageSet({ jstsq_theme: themeId });
+      const shouldPlay = prefs.enabled || getBgAudioState().playing;
+      if (shouldPlay)
+      {
+        try
+        {
+          const state = await bgAudioPlay(themeId, prefs.volume);
+          return { success: true, state };
+        }
+        catch (err)
+        {
+          return { success: false, error: err?.message || 'Playback failed', state: bgAudioSetTheme(themeId) };
+        }
+      }
+      return { success: true, state: bgAudioSetTheme(themeId) };
+    }
+    if (request.type === 'AUDIO_SET_VOLUME')
+    {
+      const volume = Math.max(0, Math.min(1, Number(request.volume) || 0));
+      await storageSet({ jstsq_music_volume: volume });
+      return { success: true, state: bgAudioSetVolume(volume) };
+    }
+    return { success: false, error: 'Unknown audio message' };
+  }
+
+  /* Chromium Offscreen Document path */
   if (request.type === 'AUDIO_GET_STATE')
   {
     if (await hasOffscreenDocument())
@@ -475,7 +822,7 @@ async function handleAudioMessage(request)
     const volume = (request.volume !== undefined && request.volume !== null)
       ? Math.max(0, Math.min(1, Number(request.volume) || 0))
       : prefs.volume;
-    await chrome.storage.local.set({
+    await storageSet({
       jstsq_theme: themeId,
       jstsq_music_enabled: true,
       jstsq_music_user_paused: false,
@@ -514,14 +861,14 @@ async function handleAudioMessage(request)
     });
     if (!playRes?.success)
     {
-      await chrome.storage.local.set({ jstsq_music_enabled: false });
+      await storageSet({ jstsq_music_enabled: false });
     }
     return playRes;
   }
 
   if (request.type === 'AUDIO_PAUSE' || request.type === 'AUDIO_STOP')
   {
-    await chrome.storage.local.set({
+    await storageSet({
       jstsq_music_enabled: false,
       jstsq_music_user_paused: true
     });
@@ -562,7 +909,7 @@ async function handleAudioMessage(request)
   if (request.type === 'AUDIO_SET_THEME')
   {
     const themeId = OST_TRACKS[request.themeId] ? request.themeId : prefs.themeId;
-    await chrome.storage.local.set({ jstsq_theme: themeId });
+    await storageSet({ jstsq_theme: themeId });
     let shouldPlay = prefs.enabled;
     if (await hasOffscreenDocument())
     {
@@ -595,7 +942,7 @@ async function handleAudioMessage(request)
   if (request.type === 'AUDIO_SET_VOLUME')
   {
     const volume = Math.max(0, Math.min(1, Number(request.volume) || 0));
-    await chrome.storage.local.set({ jstsq_music_volume: volume });
+    await storageSet({ jstsq_music_volume: volume });
     if (await hasOffscreenDocument())
     {
       return await sendToOffscreen({ type: 'OFFSCREEN_AUDIO_SET_VOLUME', volume });
@@ -612,12 +959,12 @@ async function autoStartExtensionAudio(resetPauseFlag = false)
   {
     if (!(await hasOpenBrowserWindow()))
     {
-      await closeOffscreenDocument();
+      await stopAllAudio();
       return;
     }
     if (resetPauseFlag)
     {
-      await chrome.storage.local.set({
+      await storageSet({
         jstsq_music_user_paused: false,
         jstsq_music_enabled: true
       });
@@ -641,13 +988,13 @@ if (typeof chrome !== 'undefined')
   chrome.windows?.onRemoved?.addListener(async () => {
     if (!(await hasOpenBrowserWindow()))
     {
-      await closeOffscreenDocument();
+      await stopAllAudio();
     }
   });
   chrome.tabs?.onRemoved?.addListener(async () => {
     if (!(await hasOpenBrowserWindow()))
     {
-      await closeOffscreenDocument();
+      await stopAllAudio();
     }
   });
   chrome.windows?.onCreated?.addListener(() => {

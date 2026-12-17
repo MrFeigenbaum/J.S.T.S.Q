@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "J.S.T.S.Q",
-  "version": "2.0.1",
+  "version": "2.0.2",
   "author": "D4SHW00D",
   "description": "Just Solve The Stupid Quiz! Universal Quiz Solver for Mentimeter, Kahoot, Quizizz, Google Forms & Web Tests.",
   "update_url": "https://raw.githubusercontent.com/MrFeigenbaum/J.S.T.S.Q/main/updates/update.xml",
@@ -16,7 +16,8 @@
         "icons/Samurai.jpg",
         "icons/icon48.png",
         "icons/icon128.png",
-        "audio/*"
+        "audio/*",
+        "pageWorld.js"
       ],
       "matches":
       [

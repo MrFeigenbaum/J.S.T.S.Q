@@ -2,6 +2,7 @@ param(
   [ValidateSet('patch', 'minor', 'major', 'none')]
   [string]$Bump = 'patch',
   [string]$Message = '',
+  [switch]$SignFirefox,
   [switch]$NoPush
 )
 
@@ -9,7 +10,17 @@ $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location -LiteralPath $Root
 
-$jsFiles = @('background.js', 'content.js', 'offscreen.js', 'pageWorld.js', 'popup.js', 'themes.js', 'utils.js')
+$jsFiles = @(
+  'background.js',
+  'content.js',
+  'offscreen.js',
+  'pageWorld.js',
+  'popup.js',
+  'themes.js',
+  'utils.js',
+  'scripts\pack-crx.mjs',
+  'scripts\build-browsers.mjs'
+)
 Write-Host '[release] Checking JS syntax...' -ForegroundColor Cyan
 foreach ($f in $jsFiles) {
   node --check $f
@@ -52,19 +63,41 @@ if ($LASTEXITCODE -ne 0) {
   throw 'pack-crx.mjs failed.'
 }
 
+Write-Host '[release] Building Firefox (.xpi + firefox-updates.json) and Safari staging targets...' -ForegroundColor Cyan
+node (Join-Path $Root 'scripts\build-browsers.mjs')
+if ($LASTEXITCODE -ne 0) {
+  throw 'build-browsers.mjs failed.'
+}
+
+$hasAmoCreds = [bool]($env:AMO_JWT_ISSUER -and $env:AMO_JWT_SECRET)
+if ($SignFirefox -or $hasAmoCreds) {
+  Write-Host '[release] Signing Firefox XPI via Mozilla AMO (Unlisted)...' -ForegroundColor Cyan
+  & (Join-Path $Root 'scripts\sign-firefox.ps1')
+  if ($LASTEXITCODE -ne 0) {
+    throw 'sign-firefox.ps1 failed.'
+  }
+} else {
+  Write-Host '[release] AMO credentials not set - packed unsigned updates/jstsq-firefox.xpi (use -SignFirefox for Release Firefox).' -ForegroundColor Yellow
+}
+
 git check-ignore -q 'signing-key.pem'
 if ($LASTEXITCODE -ne 0) {
   throw 'SAFETY ABORT: signing-key.pem is NOT gitignored!'
 }
 
+git check-ignore -q 'dist/'
+if ($LASTEXITCODE -ne 0) {
+  throw 'SAFETY ABORT: dist/ is NOT gitignored!'
+}
+
 $commitMsg = if ($Message) { $Message } else { "Release v$newVersion" }
 
-Write-Host '[release] Staging changes (excluding private signing key)...' -ForegroundColor Cyan
+Write-Host '[release] Staging changes (excluding private signing key and dist/)...' -ForegroundColor Cyan
 git add -A
-$stagedKey = git diff --cached --name-only | Where-Object { $_ -match '\.pem$' }
-if ($stagedKey) {
-  git reset -q HEAD -- $stagedKey
-  throw "SAFETY ABORT: Refusing to commit key file(s): $($stagedKey -join ', ')"
+$stagedSecrets = git diff --cached --name-only | Where-Object { $_ -match '\.pem$' -or $_ -match '^dist/' -or $_ -match '^\.amo-credentials' }
+if ($stagedSecrets) {
+  git reset -q HEAD -- $stagedSecrets
+  throw "SAFETY ABORT: Refusing to commit sensitive/staging path(s): $($stagedSecrets -join ', ')"
 }
 
 $pending = git status --porcelain

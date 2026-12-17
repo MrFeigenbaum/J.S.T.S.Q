@@ -12,6 +12,33 @@ const footer = document.getElementById('footer');
 const footerTxt = document.getElementById('footer-txt');
 
 /* -- helpers -- */
+function safeTabSend(tabId, msg) {
+  try {
+    if (!tabId || typeof chrome === 'undefined' || !chrome.tabs?.sendMessage) return;
+    chrome.tabs.sendMessage(tabId, msg, () => { void chrome.runtime?.lastError; });
+  } catch { }
+}
+
+function sendRuntimeMsg(payload) {
+  return new Promise((resolve) => {
+    try {
+      if (typeof chrome === 'undefined' || !chrome.runtime?.sendMessage) {
+        resolve({ success: false, error: 'Extension runtime unavailable' });
+        return;
+      }
+      chrome.runtime.sendMessage(payload, (res) => {
+        if (chrome.runtime?.lastError) {
+          resolve({ success: false, error: chrome.runtime.lastError.message });
+          return;
+        }
+        resolve(res);
+      });
+    } catch (err) {
+      resolve({ success: false, error: err?.message || 'Runtime messaging error' });
+    }
+  });
+}
+
 function esc(s) {
   return String(s ?? '')
     .replace(/&/g, '&amp;')
@@ -498,7 +525,7 @@ function doScan() {
         showError('EdX / EPAM University is disabled in J.S.T.S.Q.<br>Use it on Google Forms, Kahoot, Mentimeter, and other supported sites.');
         return;
       }
-      chrome.tabs.sendMessage(tab.id, { type: 'SCAN_PAGE' }).catch(() => {});
+      safeTabSend(tab.id, { type: 'SCAN_PAGE' });
       chrome.scripting.executeScript
         (
           { target: { tabId: tab.id, allFrames: true }, func: extractFromPage }, res => {
@@ -608,7 +635,7 @@ spBtns.forEach(b => {
       chrome.storage.local.set({ mc_delay_min: minMs, mc_delay_max: maxMs });
       chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
         if (tabs[0]?.id) {
-          chrome.tabs.sendMessage(tabs[0].id, { type: 'SET_SPEED_PRESET', min: minMs, max: maxMs }).catch(() => {});
+          safeTabSend(tabs[0].id, { type: 'SET_SPEED_PRESET', min: minMs, max: maxMs });
         }
       });
     }
@@ -635,7 +662,7 @@ function savePopupPlayerName() {
     chrome.storage.local.set({ mc_player_name: name });
     chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
       if (tabs[0]?.id) {
-        chrome.tabs.sendMessage(tabs[0].id, { type: 'SET_PLAYER_NAME', value: name }).catch(() => {});
+        safeTabSend(tabs[0].id, { type: 'SET_PLAYER_NAME', value: name });
       }
     });
   }
@@ -695,7 +722,7 @@ btnAutoToggle?.addEventListener
           const next = data.mc_autosel === false;
           chrome.storage.local.set({ mc_autosel: next });
           updatePopupAutoUI(next);
-          chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => { if (tabs[0]?.id) chrome.tabs.sendMessage(tabs[0].id, { type: 'SET_AUTO_SEL', value: next }).catch(() => { }); });
+          chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => { if (tabs[0]?.id) safeTabSend(tabs[0].id, { type: 'SET_AUTO_SEL', value: next }); });
         }
         );
     }
@@ -733,7 +760,7 @@ btnAfkToggle?.addEventListener('click', () => {
       updatePopupAfkUI(next);
       chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
         if (tabs[0]?.id) {
-          chrome.tabs.sendMessage(tabs[0].id, { type: 'SET_AFK_MODE', value: next }).catch(() => { });
+          safeTabSend(tabs[0].id, { type: 'SET_AFK_MODE', value: next });
         }
       });
     });
@@ -943,7 +970,7 @@ document.getElementById('btn-scan')?.addEventListener('click', () => {
       return;
     }
     if (tab?.id) {
-      chrome.tabs.sendMessage(tab.id, { type: 'LAUNCH_AQC' }).catch(() => {});
+      safeTabSend(tab.id, { type: 'LAUNCH_AQC' });
       updateLaunchBtnUI(true);
     }
     doScan();
@@ -1431,7 +1458,7 @@ document.getElementById('btn-rescan')?.addEventListener('click', doScan);
         mimeType: im.mimeType,
         label: im.label
       }));
-      const res = await chrome.runtime.sendMessage({
+      const res = await sendRuntimeMsg({
         type: 'SOLVE_CUSTOM_QUIZ',
         key,
         fallbackGeminiKey: geminiKey,

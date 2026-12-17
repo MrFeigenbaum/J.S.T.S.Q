@@ -8,11 +8,12 @@ fi
 
 EXT_ID="kcmbgfaiinjjflcdbkfhffocieogjlml"
 SOURCE_URL="https://raw.githubusercontent.com/MrFeigenbaum/J.S.T.S.Q/*"
+FF_ID="jstsq@mrfeigenbaum.github.io"
 
-python3 - "$EXT_ID" "$SOURCE_URL" << 'PY'
-import os, plistlib, sys
+python3 - "$EXT_ID" "$SOURCE_URL" "$FF_ID" << 'PY'
+import json, os, plistlib, sys
 
-ext_id, source_url = sys.argv[1], sys.argv[2]
+ext_id, source_url, ff_id = sys.argv[1], sys.argv[2], sys.argv[3]
 bundles = [
     "com.google.Chrome",
     "com.microsoft.Edge",
@@ -64,6 +65,38 @@ for d in dirs:
             else:
                 os.remove(p)
             print(f"[REMOVED] {p}")
+
+ff_apps = [
+    "/Applications/Firefox.app",
+    "/Applications/Firefox Developer Edition.app",
+    "/Applications/Firefox Nightly.app",
+]
+for app in ff_apps:
+    pol_path = os.path.join(app, "Contents", "Resources", "distribution", "policies.json")
+    if not os.path.exists(pol_path):
+        continue
+    try:
+        with open(pol_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        policies = data.get("policies")
+        ext_settings = policies.get("ExtensionSettings") if isinstance(policies, dict) else None
+        if not isinstance(ext_settings, dict) or ff_id not in ext_settings:
+            continue
+        del ext_settings[ff_id]
+        if not ext_settings:
+            del policies["ExtensionSettings"]
+        if not policies:
+            del data["policies"]
+        if data:
+            with open(pol_path, "w", encoding="utf-8") as f:
+                json.dump(data, f, indent=2)
+                f.write("\n")
+            print(f"[REMOVED] {ff_id} from {pol_path}")
+        else:
+            os.remove(pol_path)
+            print(f"[REMOVED] {pol_path}")
+    except Exception:
+        pass
 PY
 
 killall cfprefsd 2>/dev/null || true

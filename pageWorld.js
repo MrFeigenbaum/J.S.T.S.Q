@@ -5,6 +5,9 @@
     'use strict';
     const _h = (window.location.hostname || '').toLowerCase();
     if (/(?:^|\.)(?:edx\.org|openedx\.org|epam\.com)$/.test(_h) || _h.includes('openedx')) return;
+    if (window.__JSTSQ_PAGE_WORLD_LOADED__) return;
+    window.__JSTSQ_PAGE_WORLD_LOADED__ = true;
+    try { document.documentElement.setAttribute('data-jstsq-pw', '1'); } catch {}
 
     function triggerReactComponentClick(element, opts = {})
     {

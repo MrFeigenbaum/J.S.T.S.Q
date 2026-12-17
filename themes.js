@@ -805,7 +805,7 @@
     if (save) {
       try { localStorage.setItem('jstsq_theme', themeId); } catch { }
       if (typeof chrome !== 'undefined' && chrome.storage?.local) {
-        try { chrome.storage.local.set({ jstsq_theme: themeId }).catch(() => { }); } catch { }
+        try { chrome.storage.local.set({ jstsq_theme: themeId }, () => { void chrome.runtime?.lastError; }); } catch { }
       }
       sendAudioMessage({ type: 'AUDIO_SET_THEME', themeId }).then((res) => {
         if (res?.state) {
@@ -874,7 +874,7 @@
     sfxEnabled = !!val;
     try { localStorage.setItem('jstsq_sfx_enabled', sfxEnabled ? 'true' : 'false'); } catch { }
     if (typeof chrome !== 'undefined' && chrome.storage?.local) {
-      try { chrome.storage.local.set({ jstsq_sfx_enabled: sfxEnabled }).catch(() => { }); } catch { }
+      try { chrome.storage.local.set({ jstsq_sfx_enabled: sfxEnabled }, () => { void chrome.runtime?.lastError; }); } catch { }
     }
   }
 

@@ -7,6 +7,55 @@ const MCSS = '\n  *, *::before, *::after { box-sizing: border-box; margin: 0; pa
     const IS_TOP_FRAME = (window === window.top);
     if (IS_TOP_FRAME && document.getElementById('__mc')) return;
 
+    function safeStorageSet(obj) {
+      try {
+        if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+          chrome.storage.local.set(obj, () => { void chrome.runtime?.lastError; });
+        }
+      } catch { }
+    }
+
+    function safeStorageRemove(keys) {
+      try {
+        if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+          chrome.storage.local.remove(keys, () => { void chrome.runtime?.lastError; });
+        }
+      } catch { }
+    }
+
+    function sendRuntimeMsg(payload) {
+      return new Promise((resolve) => {
+        try {
+          if (typeof chrome === 'undefined' || !chrome.runtime?.sendMessage) {
+            resolve({ success: false, error: 'Extension runtime unavailable' });
+            return;
+          }
+          chrome.runtime.sendMessage(payload, (res) => {
+            if (chrome.runtime?.lastError) {
+              resolve({ success: false, error: chrome.runtime.lastError.message });
+              return;
+            }
+            resolve(res);
+          });
+        } catch (err) {
+          resolve({ success: false, error: err?.message || 'Runtime messaging error' });
+        }
+      });
+    }
+
+    function ensurePageWorldBridge() {
+      try {
+        if (document.documentElement.getAttribute('data-jstsq-pw') === '1') return;
+        if (typeof chrome === 'undefined' || !chrome.runtime?.getURL) return;
+        const s = document.createElement('script');
+        s.src = chrome.runtime.getURL('pageWorld.js');
+        s.onload = () => { try { s.remove(); } catch { } };
+        s.onerror = () => { try { s.remove(); } catch { } };
+        (document.head || document.documentElement).appendChild(s);
+      } catch { }
+    }
+    ensurePageWorldBridge();
+
     // Observer refs for cleanup
     let frameMutationObserver = null;
     let pageMutationObserver = null;
@@ -464,12 +513,12 @@ const MCSS = '\n  *, *::before, *::after { box-sizing: border-box; margin: 0; pa
       if (key) {
         try { localStorage.setItem(storageKey, key); } catch { }
         try { localStorage.setItem(cachedKeyName, key); } catch { }
-        if (typeof chrome !== 'undefined' && chrome.storage?.local) chrome.storage.local.set({ [storageKey]: key }).catch(() => { });
+        safeStorageSet({ [storageKey]: key });
       }
       else {
         try { localStorage.removeItem(storageKey); } catch { }
         try { localStorage.removeItem(cachedKeyName); } catch { }
-        if (typeof chrome !== 'undefined' && chrome.storage?.local) chrome.storage.local.remove([storageKey]).catch(() => { });
+        safeStorageRemove([storageKey]);
       }
     }
 
@@ -494,7 +543,7 @@ const MCSS = '\n  *, *::before, *::after { box-sizing: border-box; margin: 0; pa
                 localStorage.setItem('__mc_cached_gemini_key', cachedApiKey);
               } catch { }
               if (!res?.mc_gemini_key && legacyGemCookie) {
-                chrome.storage.local.set({ mc_gemini_key: cachedApiKey }).catch(() => { });
+                safeStorageSet({ mc_gemini_key: cachedApiKey });
               }
             }
             const nvRaw = res?.mc_nvidia_key || legacyNvCookie || '';
@@ -505,7 +554,7 @@ const MCSS = '\n  *, *::before, *::after { box-sizing: border-box; margin: 0; pa
                 localStorage.setItem('__mc_cached_nvidia_key', cleanedNv);
               } catch { }
               if (!res?.mc_nvidia_key && legacyNvCookie) {
-                chrome.storage.local.set({ mc_nvidia_key: cleanedNv }).catch(() => { });
+                safeStorageSet({ mc_nvidia_key: cleanedNv });
               }
             }
           }
@@ -1239,9 +1288,7 @@ const MCSS = '\n  *, *::before, *::after { box-sizing: border-box; margin: 0; pa
         }
         currentProvider = meta.id;
         try { localStorage.setItem('mc_ai_provider', currentProvider); } catch { }
-        if (typeof chrome !== 'undefined' && chrome.storage?.local) {
-          chrome.storage.local.set({ mc_ai_provider: currentProvider }).catch(() => { });
-        }
+        safeStorageSet({ mc_ai_provider: currentProvider });
         aiTestStatus.textContent = '';
         await ensureApiKeyLoaded(currentProvider);
         syncAiProviderUI();
@@ -1856,7 +1903,7 @@ const MCSS = '\n  *, *::before, *::after { box-sizing: border-box; margin: 0; pa
           mimeType: im.mimeType,
           label: im.label
         }));
-        const res = await chrome.runtime.sendMessage({
+        const res = await sendRuntimeMsg({
           type: 'SOLVE_CUSTOM_QUIZ',
           key,
           fallbackGeminiKey,
@@ -2703,9 +2750,7 @@ const MCSS = '\n  *, *::before, *::after { box-sizing: border-box; margin: 0; pa
         'click', () => {
           saveApiKey(aiKeyInput.value, currentProvider);
           try { localStorage.setItem('mc_ai_provider', currentProvider); } catch { }
-          if (typeof chrome !== 'undefined' && chrome.storage?.local) {
-            chrome.storage.local.set({ mc_ai_provider: currentProvider }).catch(() => { });
-          }
+          safeStorageSet({ mc_ai_provider: currentProvider });
           localStorage.setItem('mc_autohl', cfgAutoHl ? 'true' : 'false');
           localStorage.setItem('mc_autosel', cfgAutoSel ? 'true' : 'false');
           localStorage.setItem('mc_autosub', cfgAutoSub ? 'true' : 'false');
