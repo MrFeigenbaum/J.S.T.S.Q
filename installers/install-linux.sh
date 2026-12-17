@@ -1,94 +1,111 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [ "$(id -u)" -ne 0 ]; then
-  echo "Requesting sudo privileges to install J.S.T.S.Q policy across Chromium and Firefox browsers on Linux..."
-  exec sudo "$0" "$@"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+INSTALL_DIR="${HOME}/.local/share/jstsq-extension"
+UPDATER_SH="${INSTALL_DIR}/auto-update.sh"
+CRON_TAG="# JSTSQ-AutoUpdate"
+
+mkdir -p "${INSTALL_DIR}"
+
+cat > "${UPDATER_SH}" << 'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+
+INSTALL_DIR="$(cd "$(dirname "$0")" && pwd)"
+FALLBACK_REPO="${1:-}"
+LOG_PATH="${INSTALL_DIR}/.update.log"
+LOCAL_MANIFEST="${INSTALL_DIR}/manifest.json"
+REMOTE_MANIFEST_URL="https://raw.githubusercontent.com/MrFeigenbaum/J.S.T.S.Q/main/manifest.json"
+REMOTE_ZIP_URL="https://github.com/MrFeigenbaum/J.S.T.S.Q/archive/refs/heads/main.zip"
+
+log_msg() {
+  echo "[$(date '+%Y-%m-%d %H:%M:%S')] $1" >> "${LOG_PATH}"
+}
+
+json_ver() {
+  if command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import json,sys; print(json.load(sys.stdin).get("version",""))'
+  else
+    grep -o '"version"[[:space:]]*:[[:space:]]*"[^"]*"' | head -n 1 | sed 's/.*"\([^"]*\)"$/\1/'
+  fi
+}
+
+copy_runtime() {
+  local src="$1"
+  local files=(manifest.json background.js content.js offscreen.html offscreen.js pageWorld.js popup.html popup.js themes.js utils.js)
+  for f in "${files[@]}"; do
+    cp -f "${src}/${f}" "${INSTALL_DIR}/${f}"
+  done
+  rm -rf "${INSTALL_DIR}/icons" "${INSTALL_DIR}/audio"
+  cp -R "${src}/icons" "${INSTALL_DIR}/icons"
+  cp -R "${src}/audio" "${INSTALL_DIR}/audio"
+}
+
+LOCAL_VER=""
+if [ -f "${LOCAL_MANIFEST}" ]; then
+  LOCAL_VER="$(json_ver < "${LOCAL_MANIFEST}" || true)"
 fi
 
-EXT_ID="kcmbgfaiinjjflcdbkfhffocieogjlml"
-UPDATE_URL="https://raw.githubusercontent.com/MrFeigenbaum/J.S.T.S.Q/main/updates/update.xml"
-SOURCE_URL="https://raw.githubusercontent.com/MrFeigenbaum/J.S.T.S.Q/*"
-FF_ID="jstsq@mrfeigenbaum.github.io"
-FF_XPI_URL="https://raw.githubusercontent.com/MrFeigenbaum/J.S.T.S.Q/main/updates/jstsq-firefox.xpi"
-
-POLICY_DIRS=(
-  "/etc/opt/chrome/policies/managed"
-  "/etc/chromium/policies/managed"
-  "/etc/chromium-browser/policies/managed"
-  "/etc/opt/edge/policies/managed"
-  "/etc/brave/policies/managed"
-  "/etc/vivaldi/policies/managed"
-  "/etc/opt/opera/policies/managed"
-)
-
-for dir in "${POLICY_DIRS[@]}"; do
-  mkdir -p "$dir"
-  cat > "$dir/jstsq-autoupdate.json" << EOF
-{
-  "ExtensionInstallForcelist": [
-    "${EXT_ID};${UPDATE_URL}"
-  ],
-  "ExtensionInstallSources": [
-    "${SOURCE_URL}"
-  ]
-}
-EOF
-  chmod 644 "$dir/jstsq-autoupdate.json"
-  echo "[OK] $dir/jstsq-autoupdate.json"
-done
-
-FF_POLICY_DIR="/etc/firefox/policies"
-FF_POLICY_FILE="${FF_POLICY_DIR}/policies.json"
-mkdir -p "$FF_POLICY_DIR"
-
-if command -v python3 >/dev/null 2>&1; then
-  python3 - "$FF_POLICY_FILE" "$FF_ID" "$FF_XPI_URL" << 'PY'
-import json, os, sys
-pol_path, ff_id, ff_url = sys.argv[1:4]
-data = {}
-if os.path.exists(pol_path):
-    try:
-        with open(pol_path, "r", encoding="utf-8") as f:
-            loaded = json.load(f)
-            if isinstance(loaded, dict):
-                data = loaded
-    except Exception:
-        data = {}
-policies = data.setdefault("policies", {})
-if not isinstance(policies, dict):
-    policies = {}
-    data["policies"] = policies
-ext_settings = policies.setdefault("ExtensionSettings", {})
-if not isinstance(ext_settings, dict):
-    ext_settings = {}
-    policies["ExtensionSettings"] = ext_settings
-ext_settings[ff_id] = {
-    "installation_mode": "force_installed",
-    "install_url": ff_url,
-}
-with open(pol_path, "w", encoding="utf-8") as f:
-    json.dump(data, f, indent=2)
-    f.write("\n")
-PY
+REMOTE_JSON=""
+if REMOTE_JSON="$(curl -fsSL --max-time 15 "${REMOTE_MANIFEST_URL}?t=$(date +%s)" 2>/dev/null)"; then
+  REMOTE_VER="$(printf '%s' "${REMOTE_JSON}" | json_ver || true)"
 else
-  cat > "$FF_POLICY_FILE" << EOF
-{
-  "policies": {
-    "ExtensionSettings": {
-      "${FF_ID}": {
-        "installation_mode": "force_installed",
-        "install_url": "${FF_XPI_URL}"
-      }
-    }
-  }
-}
-EOF
+  if [ ! -f "${LOCAL_MANIFEST}" ] && [ -n "${FALLBACK_REPO}" ] && [ -f "${FALLBACK_REPO}/manifest.json" ]; then
+    copy_runtime "${FALLBACK_REPO}"
+    log_msg "Installed from local repository fallback."
+    exit 0
+  fi
+  log_msg "Version check skipped (offline or GitHub unreachable)."
+  exit 0
 fi
-chmod 644 "$FF_POLICY_FILE"
-echo "[OK] Firefox policy -> $FF_POLICY_FILE"
 
+if [ -n "${LOCAL_VER}" ] && [ -n "${REMOTE_VER}" ] && [ "${LOCAL_VER}" = "${REMOTE_VER}" ]; then
+  exit 0
+fi
+
+TMP_DIR="$(mktemp -d)"
+trap 'rm -rf "${TMP_DIR}"' EXIT
+if curl -fsSL --max-time 60 "${REMOTE_ZIP_URL}" -o "${TMP_DIR}/main.zip"; then
+  unzip -q "${TMP_DIR}/main.zip" -d "${TMP_DIR}/extract"
+  FOUND_MANIFEST="$(find "${TMP_DIR}/extract" -maxdepth 3 -name manifest.json | head -n 1)"
+  if [ -z "${FOUND_MANIFEST}" ]; then
+    log_msg "Downloaded archive missing manifest.json."
+    exit 1
+  fi
+  SRC_ROOT="$(dirname "${FOUND_MANIFEST}")"
+  copy_runtime "${SRC_ROOT}"
+  log_msg "Synced extension files: '${LOCAL_VER}' -> '${REMOTE_VER}'"
+elif [ ! -f "${LOCAL_MANIFEST}" ] && [ -n "${FALLBACK_REPO}" ] && [ -f "${FALLBACK_REPO}/manifest.json" ]; then
+  copy_runtime "${FALLBACK_REPO}"
+  log_msg "Installed from local repository fallback after download failure."
+fi
+EOF
+chmod +x "${UPDATER_SH}"
+
+echo "[1/2] Syncing latest J.S.T.S.Q runtime files into: ${INSTALL_DIR}"
+"${UPDATER_SH}" "${REPO_ROOT}"
+
+echo "[2/2] Registering silent 15-minute user cron job (no sudo needed)..."
+if command -v crontab >/dev/null 2>&1; then
+  EXISTING_CRON="$(crontab -l 2>/dev/null || true)"
+  FILTERED_CRON="$(printf '%s\n' "${EXISTING_CRON}" | grep -v "${CRON_TAG}" || true)"
+  {
+    printf '%s\n' "${FILTERED_CRON}"
+    printf '*/15 * * * * "%s" >/dev/null 2>&1 %s\n' "${UPDATER_SH}" "${CRON_TAG}"
+  } | sed '/^$/N;/^\n$/D' | crontab -
+  echo "[OK] Installed user crontab entry (${CRON_TAG})"
+else
+  echo "[WARN] crontab not found; run ${UPDATER_SH} manually or configure a systemd user timer."
+fi
+
+INSTALLED_VER="$(grep -o '"version"[[:space:]]*:[[:space:]]*"[^"]*"' "${INSTALL_DIR}/manifest.json" | head -n 1 | sed 's/.*"\([^"]*\)"$/\1/' || echo 'latest')"
 echo ""
-echo "J.S.T.S.Q auto-update policy installed for Chrome, Chromium, Edge, Brave, Vivaldi, Opera, and Firefox."
-echo "Restart your browser(s) or open chrome://policy and click Reload policies."
-echo "Note: Standard Release Firefox requires updates/jstsq-firefox.xpi to be signed via Mozilla AMO."
+echo "SUCCESS! J.S.T.S.Q v${INSTALLED_VER} is installed and auto-sync is active!"
+echo ""
+echo "ONE-TIME BROWSER SETUP:"
+echo "  1. Open chrome://extensions (or chromium://extensions, edge://extensions, brave://extensions)."
+echo "  2. Enable Developer mode (top-right)."
+echo "  3. Click Load unpacked and select:"
+echo "       ${INSTALL_DIR}"

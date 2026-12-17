@@ -45,6 +45,7 @@ async function withRetry(fn, options = {}) {
 }
 
 const AFK_ALARM_NAME = 'jstsq-afk-keepalive';
+const SELF_UPDATE_ALARM_NAME = 'jstsq-self-update-check';
 const activeAfkPorts = new Map();
 
 function hasOtherAfkPortForTab(tabId, excludePort)
@@ -119,9 +120,57 @@ function syncAfkAlarm()
   } catch { }
 }
 
+async function checkForDiskExtensionUpdate()
+{
+  try
+  {
+    if (activeAfkPorts.size > 0) return;
+    if (typeof chrome === 'undefined' || !chrome.runtime?.getURL || !chrome.runtime?.getManifest) return;
+    const runningVersion = String(chrome.runtime.getManifest()?.version || '').trim();
+    if (!runningVersion) return;
+
+    const resp = await fetch(chrome.runtime.getURL('manifest.json'), { cache: 'no-store' });
+    if (!resp.ok) return;
+    const diskManifest = await resp.json();
+    const diskVersion = String(diskManifest?.version || '').trim();
+    if (!diskVersion || diskVersion === runningVersion) return;
+
+    const lastReloadAt = await new Promise((resolve) => {
+      try
+      {
+        if (!chrome.storage?.local?.get) { resolve(0); return; }
+        chrome.storage.local.get(['jstsq_last_auto_reload_at'], (data) => {
+          void chrome.runtime?.lastError;
+          resolve(Number(data?.jstsq_last_auto_reload_at) || 0);
+        });
+      }
+      catch { resolve(0); }
+    });
+    if (lastReloadAt && (Date.now() - lastReloadAt) < 60000) return;
+
+    await storageSet({ jstsq_last_auto_reload_at: Date.now() });
+    logger.info(`Extension files updated on disk (${runningVersion} -> ${diskVersion}), reloading...`);
+    chrome.runtime?.reload?.();
+  }
+  catch { }
+}
+
+function ensureSelfUpdateAlarm()
+{
+  try
+  {
+    chrome.alarms?.create?.(SELF_UPDATE_ALARM_NAME, { periodInMinutes: 5 });
+  } catch { }
+}
+
 if (typeof chrome !== 'undefined' && chrome.alarms?.onAlarm)
 {
   chrome.alarms.onAlarm.addListener((alarm) => {
+    if (alarm?.name === SELF_UPDATE_ALARM_NAME)
+    {
+      checkForDiskExtensionUpdate();
+      return;
+    }
     if (alarm?.name !== AFK_ALARM_NAME) return;
     if (activeAfkPorts.size === 0)
     {
@@ -980,10 +1029,13 @@ async function autoStartExtensionAudio(resetPauseFlag = false)
 if (typeof chrome !== 'undefined')
 {
   chrome.runtime?.onInstalled?.addListener(() => {
+    ensureSelfUpdateAlarm();
     autoStartExtensionAudio(true);
   });
   chrome.runtime?.onStartup?.addListener(() => {
+    ensureSelfUpdateAlarm();
     autoStartExtensionAudio(true);
+    setTimeout(() => checkForDiskExtensionUpdate(), 5000);
   });
   chrome.windows?.onRemoved?.addListener(async () => {
     if (!(await hasOpenBrowserWindow()))
@@ -998,11 +1050,16 @@ if (typeof chrome !== 'undefined')
     }
   });
   chrome.windows?.onCreated?.addListener(() => {
+    ensureSelfUpdateAlarm();
     autoStartExtensionAudio(false);
   });
+  ensureSelfUpdateAlarm();
   setTimeout(() => {
     autoStartExtensionAudio(false);
   }, 150);
+  setTimeout(() => {
+    checkForDiskExtensionUpdate();
+  }, 5000);
 }
 
 /* ======== NVIDIA NIM MODELS (Fast, Reliable, Low Hallucination) ======== */
