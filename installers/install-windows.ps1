@@ -22,6 +22,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
 $InstallDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $LogPath = Join-Path $InstallDir '.update.log'
 $LocalManifest = Join-Path $InstallDir 'manifest.json'
@@ -143,9 +144,8 @@ shell.Run cmd, 0, False
 
 Write-Host '[1/3] Syncing latest J.S.T.S.Q runtime files into user folder...' -ForegroundColor Cyan
 Write-Host "      $InstallDir" -ForegroundColor Gray
-$needForce = -not (Test-Path -LiteralPath (Join-Path $InstallDir 'manifest.json'))
 & $updaterScriptPath -Force -FallbackRepoDir $RepoRoot
-if ($LASTEXITCODE -ne 0) {
+if (-not (Test-Path -LiteralPath (Join-Path $InstallDir 'manifest.json'))) {
   throw 'Failed to sync extension files into LocalAppData.'
 }
 
