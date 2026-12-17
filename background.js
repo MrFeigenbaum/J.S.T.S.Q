@@ -2371,18 +2371,27 @@ function parseVerifiedResponse(rawText, { isOpen, isMultiSelect, choices })
     .replace(/```/g, '')
     .trim();
 
-  const reasonMatch = normalized.match(/^REASON\s*:\s*([\s\S]+)$/im);
-  const reason = reasonMatch ? reasonMatch[1].trim().replace(/\s+/g, ' ').replace(/\u2014/g, ' - ') : '';
-
+  const reasonHeaderMatch = normalized.match(/^REASON\s*:\s*/im);
   const finalHeaderMatch = normalized.match(/^FINAL[_\s]*ANSWER\s*:\s*/im);
+
+  let reason = '';
+  if (reasonHeaderMatch)
+  {
+    const rStart = reasonHeaderMatch.index + reasonHeaderMatch[0].length;
+    const rEnd = (finalHeaderMatch && finalHeaderMatch.index > reasonHeaderMatch.index)
+      ? finalHeaderMatch.index
+      : normalized.length;
+    reason = normalized.slice(rStart, rEnd).trim().replace(/\s+/g, ' ').replace(/\u2014/g, ' - ');
+  }
+
   let ansRaw = '';
   if (finalHeaderMatch)
   {
-    const startIdx = finalHeaderMatch.index + finalHeaderMatch[0].length;
-    const endIdx = (reasonMatch && reasonMatch.index > finalHeaderMatch.index)
-      ? reasonMatch.index
+    const aStart = finalHeaderMatch.index + finalHeaderMatch[0].length;
+    const aEnd = (reasonHeaderMatch && reasonHeaderMatch.index > finalHeaderMatch.index)
+      ? reasonHeaderMatch.index
       : normalized.length;
-    ansRaw = normalized.slice(startIdx, endIdx).trim();
+    ansRaw = normalized.slice(aStart, aEnd).trim();
   }
   if (!ansRaw)
   {
@@ -2520,16 +2529,16 @@ async function handleVerifiedSolve({ key, question, choices, isOpen, isMultiSele
     : `${contextHeader}Question Type: ${isMultiSelect ? 'MULTI-SELECT / CHECKBOX (select ALL correct options)' : 'SINGLE-CHOICE'}\nQuestion:\n${question || 'Select the best option'}\n\nChoices:\n${formattedChoices}\n`;
 
   const reasonHint = detailedExplanation
-    ? 'concise 1-2 sentence explanation of why this answer is right and why wrong options fail (plain hyphens only, no em-dash)'
-    : STUDENT_REASON_HINT;
+    ? '1-2 clean final factual sentences explaining why the correct answer wins and distractors fail - finish any counting/checking mentally first, no stream-of-consciousness hesitation like "Wait..." or "Let\'s use X" (plain hyphens only, no em-dash)'
+    : `${STUDENT_REASON_HINT} (finish counting/checking mentally first; no stream-of-consciousness hesitation)`;
 
   const answerFormatSpec = isExpOpen
-    ? `FINAL_ANSWER: <your casual student-to-student written answer in 2-4 natural sentences>\nREASON: <${reasonHint}>`
+    ? `REASON: <${reasonHint}>\nFINAL_ANSWER: <your casual student-to-student written answer in 2-4 natural sentences matching your REASON>`
     : (isOpenQuestion
-      ? `FINAL_ANSWER: <exact concise answer matching expected units/format>\nREASON: <${reasonHint}>`
+      ? `REASON: <${reasonHint}>\nFINAL_ANSWER: <exact concise answer matching your REASON and expected units/format>`
       : (isMultiSelect
-        ? `FINAL_ANSWER: <comma-separated uppercase letters of ALL correct choices, e.g. A, C>\nREASON: <${reasonHint}>`
-        : `FINAL_ANSWER: <single uppercase letter ONLY, e.g. B>\nREASON: <${reasonHint}>`));
+        ? `REASON: <${reasonHint}>\nFINAL_ANSWER: <comma-separated uppercase letters of ALL correct choices strictly matching your REASON, e.g. A, C>`
+        : `REASON: <${reasonHint}>\nFINAL_ANSWER: <single uppercase letter ONLY strictly matching your REASON, e.g. B>`));
 
   const verifiedMaxTok = isExpOpen ? 1024 : (isOpenQuestion ? 640 : 420);
   const expToneBlock = isExpOpen ? `\n${STUDENT_STYLE_RULES}\n` : '';
@@ -2787,12 +2796,12 @@ async function handleCustomQuizSolve({ key, fallbackGeminiKey, question, choices
       : `${contextHeader}Question Type: ${isMultiSelect ? 'MULTI-SELECT / CHECKBOX (select ALL correct options)' : 'SINGLE-CHOICE'}\nQuestion:\n${cleanQuestion || 'Select the best option shown in the attached image(s).'}\n\nChoices:\n${formattedChoices}\n`);
 
   const answerSpec = imageOnlyMode
-    ? `FINAL_ANSWER: <exact correct answer option(s) or short answer read from the image>\nCONFIDENCE: <HIGH, MEDIUM, or LOW>\nREASON: <clear 2-3 sentence explanation of why the answer is right and why key distractors are wrong (plain hyphens only, no em-dash)>`
+    ? `REASON: <clear 2-3 final factual sentences explaining why the answer is right and why key distractors are wrong - no stream-of-consciousness hesitation (plain hyphens only, no em-dash)>\nFINAL_ANSWER: <exact correct answer option(s) or short answer read from the image strictly matching your REASON>\nCONFIDENCE: <HIGH, MEDIUM, or LOW>`
     : (isOpenQuestion
-      ? `FINAL_ANSWER: <exact concise answer>\nCONFIDENCE: <HIGH, MEDIUM, or LOW>\nREASON: <clear 2-3 sentence explanation (plain hyphens only, no em-dash)>`
+      ? `REASON: <clear 2-3 final factual sentences - no stream-of-consciousness hesitation (plain hyphens only, no em-dash)>\nFINAL_ANSWER: <exact concise answer strictly matching your REASON>\nCONFIDENCE: <HIGH, MEDIUM, or LOW>`
       : (isMultiSelect
-        ? `FINAL_ANSWER: <comma-separated uppercase letters of ALL correct choices, e.g. A, C>\nCONFIDENCE: <HIGH, MEDIUM, or LOW>\nREASON: <clear 2-3 sentence explanation of why those choices are right and why wrong options fail (plain hyphens only, no em-dash)>`
-        : `FINAL_ANSWER: <single uppercase letter ONLY, e.g. B>\nCONFIDENCE: <HIGH, MEDIUM, or LOW>\nREASON: <clear 2-3 sentence explanation of why this choice is right and why key distractors fail (plain hyphens only, no em-dash)>`));
+        ? `REASON: <clear 2-3 final factual sentences explaining why those choices are right and why wrong options fail - no stream-of-consciousness hesitation (plain hyphens only, no em-dash)>\nFINAL_ANSWER: <comma-separated uppercase letters of ALL correct choices strictly matching your REASON, e.g. A, C>\nCONFIDENCE: <HIGH, MEDIUM, or LOW>`
+        : `REASON: <clear 2-3 final factual sentences explaining why this choice is right and why key distractors fail - no stream-of-consciousness hesitation (plain hyphens only, no em-dash)>\nFINAL_ANSWER: <single uppercase letter ONLY strictly matching your REASON, e.g. B>\nCONFIDENCE: <HIGH, MEDIUM, or LOW>`));
 
   const maxTokens = isOpenQuestion ? 650 : 450;
 
@@ -2952,22 +2961,34 @@ function parseVerifiedBatchResponse(rawText, questions)
 
     let body = m[2].trim();
     let reason = '';
-    const rMatch = body.match(/^(.*?)\s*\|\s*REASON\s*:\s*(.+)$/i);
-    if (rMatch)
+    let hasExplicitPair = false;
+    const raMatch = body.match(/^(?:REASON\s*:\s*)?(.+?)\s*\|\s*(?:FINAL[_\s]*)?ANSWER\s*:\s*(.+)$/i);
+    if (raMatch)
     {
-      body = rMatch[1].trim();
-      reason = rMatch[2].trim();
+      reason = raMatch[1].trim();
+      body = raMatch[2].trim();
+      hasExplicitPair = true;
+    }
+    else
+    {
+      const rMatch = body.match(/^(.*?)\s*\|\s*REASON\s*:\s*(.+)$/i);
+      if (rMatch)
+      {
+        body = rMatch[1].trim();
+        reason = rMatch[2].trim();
+        hasExplicitPair = true;
+      }
     }
 
-    // Never overwrite a verified "| REASON:" line with a weaker line,
-    // and never overwrite an existing line unless this line has an explicit "| REASON:"
-    if (results[qNum - 1] && (hasReasonLine[qNum - 1] || !rMatch)) continue;
+    // Never overwrite a verified reasoned line with a weaker line,
+    // and never overwrite an existing line unless this line has an explicit separator
+    if (results[qNum - 1] && (hasReasonLine[qNum - 1] || !hasExplicitPair)) continue;
 
     body = body.replace(/^\*\*|\*\*$/g, '').trim();
 
     const q = questions[qNum - 1];
     const parsed = parseVerifiedResponse(
-      `FINAL_ANSWER: ${body}${reason ? `\nREASON: ${reason}` : ''}`,
+      `${reason ? `REASON: ${reason}\n` : ''}FINAL_ANSWER: ${body}`,
       {
         isOpen: !!q?.isOpen || !q?.choices?.length,
         isMultiSelect: !!q?.isMultiSelect,
@@ -2978,7 +2999,7 @@ function parseVerifiedBatchResponse(rawText, questions)
     if (parsed.canonical)
     {
       results[qNum - 1] = parsed;
-      if (rMatch) hasReasonLine[qNum - 1] = true;
+      if (hasExplicitPair) hasReasonLine[qNum - 1] = true;
     }
     else if (!results[qNum - 1])
     {
@@ -3022,11 +3043,12 @@ async function handleVerifiedBatchSolve({ key, questions, context, provider = 'g
 
   const buildBatchFormatRules = (count, includeExpStyle) =>
     `Output EXACTLY ${count} lines, one per question in this format:\n` +
-    `<number>. <answer> | REASON: <concise 1 sentence explanation why this answer is right (plain hyphens only)>\n` +
+    `<number>. REASON: <1 clean final factual sentence - finish counting/verifying before writing, zero stream-of-consciousness like "Wait..." or "Let's use X"> | ANSWER: <answer>\n` +
     `Format rules:\n` +
     `- You MUST output ALL ${count} lines (numbered 1 through ${count}) without skipping, truncating, or omitting any question.\n` +
-    `- SINGLE-CHOICE: <answer> is one uppercase letter (e.g. "1. B | REASON: ...").\n` +
-    `- MULTI-SELECT: <answer> is comma-separated uppercase letters (e.g. "2. A, C | REASON: ...").\n` +
+    `- Always write the clean factual REASON first, then write "| ANSWER: <answer>" that strictly matches your REASON.\n` +
+    `- SINGLE-CHOICE: <answer> is one uppercase letter (e.g. "1. REASON: Paris is the capital of France. | ANSWER: B").\n` +
+    `- MULTI-SELECT: <answer> is comma-separated uppercase letters (e.g. "2. REASON: Both A and C are required. | ANSWER: A, C").\n` +
     `- OPEN / SHORT ANSWER: <answer> is the concise exact text/number matching expected units.\n` +
     (includeExpStyle
       ? `- OPEN EXPLANATION - STUDENT STYLE: write <answer> on that single line in 2-4 casual student-to-student sentences with contractions, zero robotic AI words ("Moreover", "Furthermore", "In conclusion", "Crucial", "Delve"), zero markdown/bullets, and zero em-dashes.\n`

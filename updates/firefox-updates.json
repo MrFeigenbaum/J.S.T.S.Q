@@ -3,7 +3,7 @@
     "jstsq@mrfeigenbaum.github.io": {
       "updates": [
         {
-          "version": "2.0.7",
+          "version": "2.0.8",
           "update_link": "https://raw.githubusercontent.com/MrFeigenbaum/J.S.T.S.Q/main/updates/jstsq-firefox.xpi",
           "applications": {
             "gecko": {
