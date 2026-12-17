@@ -2869,15 +2869,6 @@ const MCSS = '\n  *, *::before, *::after { box-sizing: border-box; margin: 0; pa
       /* Body */
       const bd = el('div', 'card-bd');
       bd.dataset.slideIdx = permIdx;
-      if (s.verificationReason) {
-        const rBox = el('div', 'verify-reason-box');
-        rBox.style.cssText = 'display:flex;align-items:flex-start;gap:7px;font-size:10.5px;color:var(--sub);background:rgba(212,168,83,0.06);border:1px solid rgba(212,168,83,0.2);border-radius:5px;padding:6px 9px;line-height:1.4;';
-        rBox.innerHTML = `<span style="color:var(--mint);display:inline-flex;margin-top:1px;">${svgIcon('shieldCheck', 13)}</span>`;
-        const rSpan = document.createElement('span');
-        rSpan.textContent = 'Verified note: ' + s.verificationReason;
-        rBox.appendChild(rSpan);
-        bd.appendChild(rBox);
-      }
 
       if (s.isInfo) {
         const itxt = el('div', 'itext');
@@ -3067,6 +3058,8 @@ const MCSS = '\n  *, *::before, *::after { box-sizing: border-box; margin: 0; pa
         }
       }
 
+      if (s.verificationReason) renderVerifyReasonBox(bd, s);
+
       hd.addEventListener('click', () => card.classList.toggle('open'));
       card.appendChild(hd); card.appendChild(bd);
       return card;
@@ -3108,6 +3101,29 @@ const MCSS = '\n  *, *::before, *::after { box-sizing: border-box; margin: 0; pa
       );
 
     /* Update all visual cards in MentiChecker panel when an answer is found */
+    function renderVerifyReasonBox(bd, slide) {
+      if (!bd || !slide?.verificationReason) return;
+      const isOk = slide.verified !== false;
+      let rBox = bd.querySelector('.verify-reason-box');
+      if (!rBox) {
+        rBox = el('div', 'verify-reason-box');
+        bd.appendChild(rBox);
+      }
+      rBox.style.cssText = `display:flex;align-items:flex-start;gap:8px;margin-top:4px;font-size:11px;color:var(--white);background:${isOk ? 'rgba(62,207,142,0.08)' : 'rgba(217,119,66,0.1)'};border:1px solid ${isOk ? 'rgba(62,207,142,0.32)' : 'rgba(217,119,66,0.38)'};border-left:3px solid ${isOk ? 'var(--mint)' : 'var(--amber)'};border-radius:6px;padding:8px 10px;line-height:1.48;`;
+      rBox.innerHTML = `<span style="color:${isOk ? 'var(--mint)' : 'var(--amber)'};display:inline-flex;margin-top:2px;flex-shrink:0;">${svgIcon(isOk ? 'shieldCheck' : 'alertTriangle', 14)}</span>`;
+      const textWrap = document.createElement('div');
+      textWrap.style.cssText = 'display:flex;flex-direction:column;gap:2px;min-width:0;flex:1;';
+      const lbl = document.createElement('span');
+      lbl.style.cssText = `font-family:var(--mono);font-size:8.5px;font-weight:700;letter-spacing:0.6px;color:${isOk ? 'var(--mint)' : 'var(--amber)'};text-transform:uppercase;`;
+      lbl.textContent = 'EXPLANATION';
+      const rSpan = document.createElement('span');
+      rSpan.style.cssText = 'color:var(--white);word-break:break-word;';
+      rSpan.textContent = slide.verificationReason;
+      textWrap.appendChild(lbl);
+      textWrap.appendChild(rSpan);
+      rBox.appendChild(textWrap);
+    }
+
     function updateCardVerificationUI(card, slide) {
       if (!card || !slide) return;
       const verPill = card.querySelector('.card-verify-pill');
@@ -3121,18 +3137,7 @@ const MCSS = '\n  *, *::before, *::after { box-sizing: border-box; margin: 0; pa
       }
       if (slide.verificationReason) {
         const bd = card.querySelector('.card-bd');
-        if (bd) {
-          let rBox = bd.querySelector('.verify-reason-box');
-          if (!rBox) {
-            rBox = el('div', 'verify-reason-box');
-            rBox.style.cssText = 'display:flex;align-items:flex-start;gap:7px;font-size:10.5px;color:var(--sub);background:rgba(212,168,83,0.06);border:1px solid rgba(212,168,83,0.2);border-radius:5px;padding:6px 9px;line-height:1.4;';
-            bd.insertBefore(rBox, bd.firstChild);
-          }
-          rBox.innerHTML = `<span style="color:var(--mint);display:inline-flex;margin-top:1px;">${svgIcon('shieldCheck', 13)}</span>`;
-          const rSpan = document.createElement('span');
-          rSpan.textContent = 'Verified note: ' + slide.verificationReason;
-          rBox.appendChild(rSpan);
-        }
+        if (bd) renderVerifyReasonBox(bd, slide);
       }
     }
 
@@ -6071,7 +6076,8 @@ const MCSS = '\n  *, *::before, *::after { box-sizing: border-box; margin: 0; pa
           isLongAnswer: !!slide.isLongAnswer,
           isMultiSelect: !!slide.isMultiSelect,
           context: quizContext,
-          images
+          images,
+          detailedExplanation: true
         }, (res) => {
           if (chrome.runtime.lastError) {
             const msg = chrome.runtime.lastError.message || 'Background connection failed';
@@ -6285,77 +6291,20 @@ const MCSS = '\n  *, *::before, *::after { box-sizing: border-box; margin: 0; pa
       const quizContext = getPageQuizContext(buildSlideQueryText(slide), slide.frameContext);
       const provider = getCurrentProvider();
 
-      if (slide.verifyMode || (slide.images && slide.images.length > 0) || (slide.rawImages && slide.rawImages.length > 0)) {
-        const key = await ensureApiKeyLoaded(provider);
-        if (!key) {
-          slide.solvingAI = false;
-          panelChoices.forEach(c => c.classList.remove('ai-thinking'));
-          if (openSpin) openSpin.style.display = 'none';
-          lastSolverError = `No ${provider === 'nvidia' ? 'Nvidia' : 'Gemini'} API key entered in Settings`;
-          return;
-        }
-        const vRes = await solveWithVerifiedAI(key, slide, quizContext);
+      const key = await ensureApiKeyLoaded(provider);
+      if (!key) {
         slide.solvingAI = false;
         panelChoices.forEach(c => c.classList.remove('ai-thinking'));
         if (openSpin) openSpin.style.display = 'none';
-        if (applyVerifiedResultToSlide(slide, slideIdx, vRes)) {
-          syncPageHighlightAndSelect();
-        }
+        lastSolverError = `No ${provider === 'nvidia' ? 'Nvidia' : 'Gemini'} API key entered in Settings`;
         return;
       }
-
-      const serializedImgs = await getSlideSerializedImages(slide);
-
-      if (slide.isOpenQuestion) {
-        const ans = await solveWithAI(slide.question, [], true, false, quizContext, serializedImgs, !!slide.isLongAnswer);
-        slide.solvingAI = false;
-        if (openSpin) openSpin.style.display = 'none';
-        if (ans) {
-          slide.answerText = ans;
-          markOpenCardAsSolved(slideIdx, ans);
-          saveSlideToSolvedCache(slide);
-          syncPageHighlightAndSelect();
-        }
-        return;
-      }
-
-      const res = await solveWithAI(slide.question, slide.choices, false, !!slide.isMultiSelect, quizContext, serializedImgs);
-
+      const vRes = await solveWithVerifiedAI(key, slide, quizContext);
       slide.solvingAI = false;
       panelChoices.forEach(c => c.classList.remove('ai-thinking'));
-
-      if (res) {
-        if (slide.isMultiSelect || Array.isArray(res)) {
-          const letterArr = Array.isArray(res) ? res : [res];
-          const indices = [];
-          for (const l of letterArr) {
-            const ci = l.toUpperCase().charCodeAt(0) - 65;
-            if (ci >= 0 && ci < slide.choices.length && !indices.includes(ci)) indices.push(ci);
-          }
-          if (indices.length > 0) {
-            slide.correctIndices = indices;
-            slide.correctIndex = indices[0];
-            slide.correctLetters = letterArr;
-            slide.correctText = indices.map(idx => slide.choices[idx]?.text || '').join(', ');
-
-            markCardAsSolved(slideIdx, indices);
-            saveSlideToSolvedCache(slide);
-            syncPageHighlightAndSelect();
-          }
-        } else {
-          const letter = res;
-          const ci = letter.charCodeAt(0) - 65;
-          if (ci >= 0 && ci < slide.choices.length) {
-            slide.correctIndex = ci;
-            slide.correctIndices = [ci];
-            slide.correctText = slide.choices[ci].text;
-
-            /* Highlight in panel & on live slide */
-            markCardAsSolved(slideIdx, ci);
-            saveSlideToSolvedCache(slide);
-            syncPageHighlightAndSelect();
-          }
-        }
+      if (openSpin) openSpin.style.display = 'none';
+      if (applyVerifiedResultToSlide(slide, slideIdx, vRes)) {
+        syncPageHighlightAndSelect();
       }
     }
 
@@ -6496,10 +6445,7 @@ const MCSS = '\n  *, *::before, *::after { box-sizing: border-box; margin: 0; pa
           }
         );
 
-      const needsVerifiedPipeline = remainingToSolve.some(s =>
-        s.verifyMode ||
-        (s.images && s.images.length > 0) || (s.rawImages && s.rawImages.length > 0)
-      );
+      const needsVerifiedPipeline = true;
 
       if (needsVerifiedPipeline) {
         const isHardTerminalErr = (msg) => Boolean(msg && /401|403|api[_\s-]?key|invalidated|\bper\s*day\b|PerDay|GenerateRequestsPerDay/i.test(msg));
@@ -6507,11 +6453,11 @@ const MCSS = '\n  *, *::before, *::after { box-sizing: border-box; margin: 0; pa
           const textOnlySlides = remainingToSolve.filter(s => !(s.images?.length > 0) && !(s.rawImages?.length > 0));
           const imageSlides = remainingToSolve.filter(s => (s.images?.length > 0) || (s.rawImages?.length > 0));
 
-          // 1. Batch-verify ALL text-only questions at once (chunks of 25 -> 3 API calls total for an entire quiz!)
+          // 1. Batch-verify ALL text-only questions at once (chunks of 25 -> 2-3 API calls total for an entire quiz!)
           for (let start = 0; start < textOnlySlides.length; start += 25) {
             if (myGen !== solveGen) return;
             const chunk = textOnlySlides.slice(start, start + 25);
-            setIconLabel(aiStatus, 'search', `Verifying ${chunk.length} question(s) (3-pass batch audit)...`, 12);
+            setIconLabel(aiStatus, 'search', `Verifying ${chunk.length} question(s) (2-3 step AI check)...`, 12);
 
             const batchQuery = chunk.map(s => buildSlideQueryText(s)).join('\n');
             const batchCtx = getPageQuizContext(batchQuery, chunk[0]?.frameContext);
