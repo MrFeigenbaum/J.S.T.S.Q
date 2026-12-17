@@ -1,0 +1,17 @@
+# OS generated files
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+.DS_Store
+
+# Temporary & Log files
+*.tmp
+*.temp
+*.log
+
+# Extension private signing key & build staging (NEVER commit signing keys!)
+signing-key.pem
+*.pem
+.build-tmp/
+.vscode/
