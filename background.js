@@ -2472,7 +2472,8 @@ function parseVerifiedResponse(rawText, { isOpen, isMultiSelect, choices })
 const SPECIFICITY_RULE =
   'SPECIFICITY & QUIZ-INTENT RULE: Compare every option against the core signature mechanism, primary risk, or exact taxonomy asked (including negations like NOT/EXCEPT/FALSE). ' +
   'Prefer the option that uniquely captures the main textbook/course takeaway for that specific feature over generic filler distractors (such as vague "Performance impacts" or "Increased complexity") that could apply to almost anything. ' +
-  'In live or course quizzes (e.g. Mentimeter, Kahoot, university tests), instructors sometimes use strong or colloquial phrasing for a real mechanism (for example, saying "entire database can be dropped" to mean unintended cascading deletes wiping out connected records) - judge by the intended core concept rather than pedantically rejecting the primary risk over literal terminology wording.';
+  'In live or course quizzes (e.g. Mentimeter, Kahoot, university tests), instructors sometimes use strong or colloquial phrasing for a real mechanism (for example, saying "entire database can be dropped" to mean unintended cascading deletes wiping out connected records) - judge by the intended core concept rather than pedantically rejecting the primary risk over literal terminology wording. ' +
+  'STRICT SCOPE RULE: Stay strictly within the exact framework, protocol, or layer named in the question - NEVER conflate distinct layers or tools (e.g. do NOT apply Spring Boot auto-configuration rules to a plain Spring MVC question, or Hibernate-only behavior to pure JPA). Eliminate any option that is only true in a different framework/layer before choosing the best remaining standard course/textbook answer.';
 
 async function runVerifiedPassCall({ provider, cleanKey, imageParts, prompt, models, maxTokens, keepThinking, thinkingBudget, temperature, timeoutMs = 18000 })
 {
@@ -2562,7 +2563,7 @@ async function handleVerifiedSolve({ key, question, choices, isOpen, isMultiSele
       prompt: p1Prompt,
       models,
       maxTokens: verifiedMaxTok,
-      thinkingBudget: isExpOpen ? 768 : 512,
+      thinkingBudget: 1024,
       temperature: isExpOpen ? 0.35 : 0.0
     });
     if (!r1.success) return { success: false, error: r1.error || 'AI solve failed' };
@@ -2604,7 +2605,7 @@ async function handleVerifiedSolve({ key, question, choices, isOpen, isMultiSele
       prompt: p1Prompt,
       models,
       maxTokens: verifiedMaxTok,
-      thinkingBudget: isExpOpen ? 1024 : 512,
+      thinkingBudget: 1024,
       temperature: isExpOpen ? 0.35 : 0.0
     }),
     new Promise(r => setTimeout(r, 150)).then(() => runVerifiedPassCall({
@@ -2614,7 +2615,7 @@ async function handleVerifiedSolve({ key, question, choices, isOpen, isMultiSele
       prompt: p2Prompt,
       models: pass2Models,
       maxTokens: verifiedMaxTok,
-      thinkingBudget: isExpOpen ? 1024 : 512,
+      thinkingBudget: 1024,
       temperature: isExpOpen ? 0.45 : 0.2
     }))
   ]);
@@ -2672,7 +2673,7 @@ async function handleVerifiedSolve({ key, question, choices, isOpen, isMultiSele
     prompt: p3Prompt,
     models,
     maxTokens: verifiedMaxTok,
-    thinkingBudget: 1024,
+    thinkingBudget: 1536,
     temperature: isExpOpen ? 0.35 : 0.0
   });
   const p3 = r3.success
@@ -3070,12 +3071,13 @@ async function handleVerifiedBatchSolve({ key, questions, context, provider = 'g
     `You are an independent reviewer checking all ${questions.length} questions from scratch by identifying each feature's signature primary takeaway vs generic filler distractors, checking informal quiz-author wording, negations, and exact taxonomy.\n` +
     `${contextHeader}${formatRules}\nQuestions:\n\n${qBlocks}\n\nIndependent Verification List:`;
 
-  const p1Budget = Math.min(768, Math.max(256, questions.length * 24));
-  const p2Budget = Math.min(512, Math.max(192, questions.length * 16));
+  const p1Budget = Math.min(4096, Math.max(512, questions.length * 110));
+  const p2Budget = Math.min(2048, Math.max(384, questions.length * 64));
+  const batchTimeoutMs = Math.min(45000, Math.max(18000, 15000 + questions.length * 600));
 
   const [r1, r2] = await Promise.all([
-    runVerifiedPassCall({ provider, cleanKey, imageParts: [], prompt: p1Prompt, models, maxTokens, thinkingBudget: p1Budget, temperature: hasExpOpen ? 0.2 : 0.0 }),
-    new Promise(r => setTimeout(r, 150)).then(() => runVerifiedPassCall({ provider, cleanKey, imageParts: [], prompt: p2Prompt, models: pass2Models, maxTokens, thinkingBudget: p2Budget, temperature: hasExpOpen ? 0.35 : 0.2 }))
+    runVerifiedPassCall({ provider, cleanKey, imageParts: [], prompt: p1Prompt, models, maxTokens, thinkingBudget: p1Budget, temperature: hasExpOpen ? 0.2 : 0.0, timeoutMs: batchTimeoutMs }),
+    new Promise(r => setTimeout(r, 150)).then(() => runVerifiedPassCall({ provider, cleanKey, imageParts: [], prompt: p2Prompt, models: pass2Models, maxTokens, thinkingBudget: p2Budget, temperature: hasExpOpen ? 0.35 : 0.2, timeoutMs: batchTimeoutMs }))
   ]);
   if (!r1.success && !r2.success) return { success: false, error: r1.error || r2.error || 'Batch verification Pass 1 failed' };
   const p1List = r1.success ? parseVerifiedBatchResponse(r1.text, questions) : [];
@@ -3139,7 +3141,7 @@ async function handleVerifiedBatchSolve({ key, questions, context, provider = 'g
     `${contextHeader}${auditFormatRules}\nQuestions:\n\n${auditQBlocks}\n\nPrior Solvers:\n${auditSummaryLines}\n\nFinal Audited List:`;
 
   const auditMaxTokens = Math.min(4096, Math.max(1024, auditQuestions.length * 280));
-  const p3Budget = Math.min(768, Math.max(256, auditQuestions.length * 96));
+  const p3Budget = Math.min(2048, Math.max(512, auditQuestions.length * 160));
   const r3 = await runVerifiedPassCall({
     provider,
     cleanKey,
@@ -3148,7 +3150,8 @@ async function handleVerifiedBatchSolve({ key, questions, context, provider = 'g
     models,
     maxTokens: auditMaxTokens,
     thinkingBudget: p3Budget,
-    temperature: auditHasExpOpen ? 0.2 : 0.0
+    temperature: auditHasExpOpen ? 0.2 : 0.0,
+    timeoutMs: batchTimeoutMs
   });
   const p3SubList = r3.success ? parseVerifiedBatchResponse(r3.text, auditQuestions) : [];
   const p3ByOrigIdx = new Map();
