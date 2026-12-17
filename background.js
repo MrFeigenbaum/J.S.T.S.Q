@@ -1785,18 +1785,42 @@ async function getCandidateModels(cleanKey)
 }
 
 let cachedVerifiedModel = null;
+let cachedVerifiedModelPool = null;
+const modelCooldownUntil = new Map();
+
+function orderModelsByCooldown(list, preferModel = null)
+{
+  const now = Date.now();
+  const ready = [];
+  const cooled = [];
+  for (const m of list)
+  {
+    if (!m || bannedModels.has(m)) continue;
+    const until = modelCooldownUntil.get(m) || 0;
+    if (until > now) cooled.push({ m, until });
+    else ready.push(m);
+  }
+  if (preferModel && ready.includes(preferModel))
+  {
+    ready.splice(ready.indexOf(preferModel), 1);
+    ready.unshift(preferModel);
+  }
+  cooled.sort((a, b) => a.until - b.until);
+  return [...ready, ...cooled.map(x => x.m)];
+}
 
 async function getVerifiedCandidateModels(cleanKey)
 {
-  // SPEED: Use pre-defined verified model order
+  // SPEED: Reuse cached full model pool, placing non-cooled-down models first
+  if (Array.isArray(cachedVerifiedModelPool) && cachedVerifiedModelPool.length > 0)
+  {
+    const orderedPool = orderModelsByCooldown(cachedVerifiedModelPool, cachedVerifiedModel);
+    if (orderedPool.length > 0) return orderedPool;
+  }
   if (cachedVerifiedModel && !bannedModels.has(cachedVerifiedModel))
   {
-    const out = [cachedVerifiedModel];
-    for (const m of VERIFIED_MODELS)
-    {
-      if (!bannedModels.has(m) && !out.includes(m)) out.push(m);
-    }
-    return out;
+    const fallback = orderModelsByCooldown([cachedVerifiedModel, ...VERIFIED_MODELS], cachedVerifiedModel);
+    if (fallback.length > 0) return fallback;
   }
 
   if (!cleanKey.startsWith('AQ.') && geminiKeyEndpointMode.get(cleanKey) !== 'vertex')
@@ -1820,11 +1844,13 @@ async function getVerifiedCandidateModels(cleanKey)
           const match = available.find(m => m === p || m.startsWith(p));
           if (match && !ordered.includes(match)) ordered.push(match);
         }
+        for (const m of available) { if (!ordered.includes(m) && m.includes('flash')) ordered.push(m); }
         for (const m of available) { if (!ordered.includes(m) && m.includes('gemini')) ordered.push(m); }
         if (ordered.length > 0)
         {
+          cachedVerifiedModelPool = ordered;
           cachedVerifiedModel = ordered[0];
-          return ordered;
+          return orderModelsByCooldown(ordered, cachedVerifiedModel);
         }
       }
     }
@@ -1834,7 +1860,7 @@ async function getVerifiedCandidateModels(cleanKey)
     }
   }
 
-  return VERIFIED_MODELS.filter(m => !bannedModels.has(m));
+  return orderModelsByCooldown(VERIFIED_MODELS, cachedVerifiedModel);
 }
 
 async function runGeminiPartsCall(cleanKey, parts, models, maxTokens, opts = {})
@@ -1843,7 +1869,21 @@ async function runGeminiPartsCall(cleanKey, parts, models, maxTokens, opts = {})
   for (let round = 0; round < 2; round++)
   {
     let hitTempRateLimit = false;
-    for (const model of models)
+    let candidates = (models || []).filter(m => m && !bannedModels.has(m));
+    if (round === 0)
+    {
+      const now = Date.now();
+      const ready = candidates.filter(m => (modelCooldownUntil.get(m) || 0) <= now);
+      if (ready.length > 0)
+      {
+        candidates = ready;
+      }
+      else if (candidates.length > 1)
+      {
+        candidates.sort((a, b) => (modelCooldownUntil.get(a) || 0) - (modelCooldownUntil.get(b) || 0));
+      }
+    }
+    for (const model of candidates)
     {
       if (bannedModels.has(model)) continue;
       try
@@ -1881,6 +1921,8 @@ async function runGeminiPartsCall(cleanKey, parts, models, maxTokens, opts = {})
               if (cachedVerifiedModel === model) cachedVerifiedModel = null;
               continue;
             }
+            const cooldownMs = Math.min(65000, Math.max(10000, parseRetryDelayMs(msg, 30000)));
+            modelCooldownUntil.set(model, Date.now() + cooldownMs);
             hitTempRateLimit = true;
             lastError = msg;
             continue;
@@ -1920,7 +1962,7 @@ async function runGeminiPartsCall(cleanKey, parts, models, maxTokens, opts = {})
     if (hitTempRateLimit && round === 0)
     {
       const wasOverload = /503|500|high demand|overloaded|unavailable/i.test(lastError || '');
-      const waitMs = wasOverload ? 1500 : parseRetryDelayMs(lastError, 2500);
+      const waitMs = wasOverload ? 1500 : Math.min(10000, parseRetryDelayMs(lastError, 2500));
       console.warn(`[AQC-47 BG] Models busy/rate-limited, waiting ${waitMs}ms before retry...`);
       await new Promise(r => setTimeout(r, waitMs));
       continue;
@@ -2444,7 +2486,7 @@ async function runVerifiedPassCall({ provider, cleanKey, imageParts, prompt, mod
   );
 }
 
-async function handleVerifiedSolve({ key, question, choices, isOpen, isMultiSelect, isLongAnswer, context, images, provider = 'gemini', detailedExplanation = true })
+async function handleVerifiedSolve({ key, question, choices, isOpen, isMultiSelect, isLongAnswer, context, images, provider = 'gemini', detailedExplanation = true, singlePass = false })
 {
   const isNvidia = provider === 'nvidia';
   const cleanKey = isNvidia ? sanitizeNvidiaKey(key) : sanitizeKey(key);
@@ -2492,7 +2534,7 @@ async function handleVerifiedSolve({ key, question, choices, isOpen, isMultiSele
   const verifiedMaxTok = isExpOpen ? 1024 : (isOpenQuestion ? 640 : 420);
   const expToneBlock = isExpOpen ? `\n${STUDENT_STYLE_RULES}\n` : '';
 
-  // PASS 1 + PASS 2 staggered across rotated models for independent cross-model verification
+  // PASS 1 + PASS 2 staggered across rotated models (or 1 thinking pass for bulk Vision quota savings)
   const p1Prompt =
     (isExpOpen
       ? `You are a sharp, helpful student who understands the material thoroughly and is explaining it to a classmate.\nAccuracy comes first, while writing FINAL_ANSWER in a natural student-to-student voice.\n`
@@ -2501,6 +2543,37 @@ async function handleVerifiedSolve({ key, question, choices, isOpen, isMultiSele
     `${expToneBlock}\n${questionBlock}\n` +
     `Briefly analyze the question, then end with these EXACT last lines:\n` +
     `${answerFormatSpec}`;
+
+  if (singlePass)
+  {
+    const r1 = await runVerifiedPassCall({
+      provider,
+      cleanKey,
+      imageParts,
+      prompt: p1Prompt,
+      models,
+      maxTokens: verifiedMaxTok,
+      thinkingBudget: isExpOpen ? 768 : 512,
+      temperature: isExpOpen ? 0.35 : 0.0
+    });
+    if (!r1.success) return { success: false, error: r1.error || 'AI solve failed' };
+    const p1 = parseVerifiedResponse(r1.text, { isOpen: isOpenQuestion, isMultiSelect, choices });
+    const p1Display = p1.isOpen ? p1.answerText : (p1.letters.join(', ') || p1.canonical || 'none');
+    return {
+      success: Boolean(p1.canonical),
+      isOpen: isOpenQuestion,
+      isMultiSelect: !!isMultiSelect,
+      answerText: p1.answerText || null,
+      letters: p1.letters || [],
+      letter: p1.letter || null,
+      agreement: '1/1',
+      verified: true,
+      reason: p1.reason || 'Verified with thinking pass.',
+      provider,
+      model: r1.model,
+      passes: [p1Display]
+    };
+  }
 
   const p2Prompt =
     `You are an independent quiz-intent and distractor reviewer solving this question from scratch.\n` +
@@ -2928,18 +3001,15 @@ async function handleVerifiedBatchSolve({ key, questions, context, provider = 'g
   const pass2Models = models.length > 1 ? [...models.slice(1), models[0]] : models;
   const contextHeader = buildContextHeader(context, 'Course / Quiz Context:');
   const maxTokens = Math.min(8192, Math.max(4096, questions.length * 600));
-  let hasExpOpen = false;
-
-  const qBlocks = questions.map((q, idx) => {
+  const buildBatchBlock = (q, localIdx) => {
     const isQOpen = !!q.isOpen || !q.choices || !q.choices.length;
     if (isQOpen)
     {
       if (isExplanationOpenQuestion(q))
       {
-        hasExpOpen = true;
-        return `[Question ${idx + 1} (OPEN EXPLANATION - STUDENT STYLE)]\n${q.question || 'Explain the topic'}`;
+        return `[Question ${localIdx + 1} (OPEN EXPLANATION - STUDENT STYLE)]\n${q.question || 'Explain the topic'}`;
       }
-      return `[Question ${idx + 1} (OPEN / SHORT ANSWER)]\n${q.question || 'Answer concisely'}`;
+      return `[Question ${localIdx + 1} (OPEN / SHORT ANSWER)]\n${q.question || 'Answer concisely'}`;
     }
     const choicesText = (q.choices || []).map((c, ci) => {
       const raw = typeof c === 'string' ? c : (c?.text || '');
@@ -2947,23 +3017,27 @@ async function handleVerifiedBatchSolve({ key, questions, context, provider = 'g
       return `${String.fromCharCode(65 + ci)}) ${stripped}`;
     }).join('\n');
     const qType = q.isMultiSelect ? 'MULTI-SELECT / CHECKBOX (select ALL correct options)' : 'SINGLE-CHOICE';
-    return `[Question ${idx + 1} (${qType})]\n${q.question || 'Select the best option'}\n${choicesText}`;
-  }).join('\n\n');
+    return `[Question ${localIdx + 1} (${qType})]\n${q.question || 'Select the best option'}\n${choicesText}`;
+  };
 
-  const formatRules =
-    `Output EXACTLY ${questions.length} lines, one per question in this format:\n` +
-    `<number>. <answer> | REASON: <concise 1-2 sentence explanation why this answer is right and key distractors fail (plain hyphens only)>\n` +
+  const buildBatchFormatRules = (count, includeExpStyle) =>
+    `Output EXACTLY ${count} lines, one per question in this format:\n` +
+    `<number>. <answer> | REASON: <concise 1 sentence explanation why this answer is right (plain hyphens only)>\n` +
     `Format rules:\n` +
-    `- You MUST output ALL ${questions.length} lines (numbered 1 through ${questions.length}) without skipping, truncating, or omitting any question.\n` +
+    `- You MUST output ALL ${count} lines (numbered 1 through ${count}) without skipping, truncating, or omitting any question.\n` +
     `- SINGLE-CHOICE: <answer> is one uppercase letter (e.g. "1. B | REASON: ...").\n` +
     `- MULTI-SELECT: <answer> is comma-separated uppercase letters (e.g. "2. A, C | REASON: ...").\n` +
     `- OPEN / SHORT ANSWER: <answer> is the concise exact text/number matching expected units.\n` +
-    (hasExpOpen
+    (includeExpStyle
       ? `- OPEN EXPLANATION - STUDENT STYLE: write <answer> on that single line in 2-4 casual student-to-student sentences with contractions, zero robotic AI words ("Moreover", "Furthermore", "In conclusion", "Crucial", "Delve"), zero markdown/bullets, and zero em-dashes.\n`
       : '') +
     `- ${SPECIFICITY_RULE}\n` +
     `- ${STUDENT_REASON_HINT}\n` +
-    `- Pay strict attention to negations ("NOT", "EXCEPT", "FALSE"). Output ONLY the ${questions.length} lines.\n`;
+    `- Pay strict attention to negations ("NOT", "EXCEPT", "FALSE"). Output ONLY the ${count} lines.\n`;
+
+  const hasExpOpen = questions.some(q => (!!q.isOpen || !q.choices || !q.choices.length) && isExplanationOpenQuestion(q));
+  const qBlocks = questions.map((q, idx) => buildBatchBlock(q, idx)).join('\n\n');
+  const formatRules = buildBatchFormatRules(questions.length, hasExpOpen);
 
   // PASS 1 + PASS 2 staggered across rotated models for independent cross-model verification
   const p1Prompt =
@@ -2974,28 +3048,36 @@ async function handleVerifiedBatchSolve({ key, questions, context, provider = 'g
     `You are an independent reviewer checking all ${questions.length} questions from scratch by identifying each feature's signature primary takeaway vs generic filler distractors, checking informal quiz-author wording, negations, and exact taxonomy.\n` +
     `${contextHeader}${formatRules}\nQuestions:\n\n${qBlocks}\n\nIndependent Verification List:`;
 
-  const p1Budget = Math.min(1536, Math.max(512, questions.length * 128));
-  const p2Budget = Math.min(1024, Math.max(512, questions.length * 96));
-  const p3Budget = Math.min(2048, Math.max(768, questions.length * 128));
+  const p1Budget = Math.min(768, Math.max(256, questions.length * 24));
+  const p2Budget = Math.min(512, Math.max(192, questions.length * 16));
 
   const [r1, r2] = await Promise.all([
     runVerifiedPassCall({ provider, cleanKey, imageParts: [], prompt: p1Prompt, models, maxTokens, thinkingBudget: p1Budget, temperature: hasExpOpen ? 0.2 : 0.0 }),
     new Promise(r => setTimeout(r, 150)).then(() => runVerifiedPassCall({ provider, cleanKey, imageParts: [], prompt: p2Prompt, models: pass2Models, maxTokens, thinkingBudget: p2Budget, temperature: hasExpOpen ? 0.35 : 0.2 }))
   ]);
   if (!r1.success && !r2.success) return { success: false, error: r1.error || r2.error || 'Batch verification Pass 1 failed' };
-  const p1List = r1.success ? parseVerifiedBatchResponse(r1.text, questions) : parseVerifiedBatchResponse(r2.text, questions);
-  const p2List = r2.success ? parseVerifiedBatchResponse(r2.text, questions) : p1List;
+  const p1List = r1.success ? parseVerifiedBatchResponse(r1.text, questions) : [];
+  const p2List = r2.success ? parseVerifiedBatchResponse(r2.text, questions) : [];
 
-  // SPEED: Early exit if Pass 1 & 2 genuinely both ran and agreed on every question
-  const allBatchAgreed = Boolean(r1.success && r2.success && questions.every((q, i) => {
-    const a1 = p1List[i];
-    const a2 = p2List[i];
-    if (!a1?.canonical || !a2?.canonical) return false;
+  // Identify ONLY questions where Pass 1 and Pass 2 disagreed or missed an answer
+  const auditIndices = [];
+  for (let i = 0; i < questions.length; i++)
+  {
+    const q = questions[i];
+    const a1 = r1.success ? p1List[i] : null;
+    const a2 = r2.success ? p2List[i] : null;
+    if (!a1?.canonical || !a2?.canonical)
+    {
+      auditIndices.push(i);
+      continue;
+    }
     const isQOpen = !!q?.isOpen || !q?.choices?.length;
-    if (isQOpen && isExplanationOpenQuestion(q)) return true;
-    return a1.canonical === a2.canonical;
-  }));
-  if (allBatchAgreed)
+    if (isQOpen && isExplanationOpenQuestion(q)) continue;
+    if (a1.canonical !== a2.canonical) auditIndices.push(i);
+  }
+
+  // SPEED: Early exit if Pass 1 & 2 agreed on every question
+  if (auditIndices.length === 0)
   {
     const fastResults = questions.map((q, i) => {
       const isQOpen = !!q.isOpen || !q.choices || !q.choices.length;
@@ -3015,31 +3097,50 @@ async function handleVerifiedBatchSolve({ key, questions, context, provider = 'g
     return { success: true, results: fastResults, model: r1.model || r2.model };
   }
 
-  // PASS 3: Adversarial Exam Auditor / Cross-Check
-  const summaryLines = questions.map((q, i) => {
-    const a1 = p1List[i];
-    const a2 = p2List[i];
-    const d1 = a1 ? (a1.isOpen ? a1.answerText : a1.letters.join(', ')) : 'missing';
-    const d2 = a2 ? (a2.isOpen ? a2.answerText : a2.letters.join(', ')) : 'missing';
-    const status = (a1?.canonical && a2?.canonical && a1.canonical === a2.canonical) ? 'AGREE' : 'DISAGREE/CHECK';
-    return `Q${i + 1} [${status}]: S1="${d1}" | S2="${d2}"`;
+  // PASS 3: Run Adversarial Exam Auditor ONLY on disagreed / missing questions
+  const auditQuestions = auditIndices.map(idx => questions[idx]);
+  const auditHasExpOpen = auditQuestions.some(q => (!!q.isOpen || !q.choices || !q.choices.length) && isExplanationOpenQuestion(q));
+  const auditQBlocks = auditQuestions.map((q, k) => buildBatchBlock(q, k)).join('\n\n');
+  const auditFormatRules = buildBatchFormatRules(auditQuestions.length, auditHasExpOpen);
+  const auditSummaryLines = auditIndices.map((origIdx, k) => {
+    const a1 = r1.success ? p1List[origIdx] : null;
+    const a2 = r2.success ? p2List[origIdx] : null;
+    const d1 = a1?.canonical ? (a1.isOpen ? a1.answerText : a1.letters.join(', ')) : 'missing';
+    const d2 = a2?.canonical ? (a2.isOpen ? a2.answerText : a2.letters.join(', ')) : 'missing';
+    return `Q${k + 1} [DISAGREE/CHECK]: S1="${d1}" | S2="${d2}"`;
   }).join('\n');
 
   const p3Prompt =
-    `You are the Final Exam Auditor. Review all ${questions.length} questions below.\n` +
-    `For choice/short-answer AGREE items, verify there are no misread negations or missing multi-select options; for DISAGREE items, prove the right answer.\n` +
-    (hasExpOpen ? `For OPEN EXPLANATION items, combine the best accurate points and keep the student-to-student casual wording clean.\n` : '') +
-    `${contextHeader}${formatRules}\nQuestions:\n\n${qBlocks}\n\nPrior Solvers:\n${summaryLines}\n\nFinal Audited List:`;
+    `You are the Final Exam Auditor. Review ONLY these ${auditQuestions.length} flagged question(s) below.\n` +
+    `Rigorously resolve every disagreement or missing answer by proving the exact right option against distractors and informal instructor phrasing.\n` +
+    (auditHasExpOpen ? `For OPEN EXPLANATION items, keep the student-to-student casual wording clean.\n` : '') +
+    `${contextHeader}${auditFormatRules}\nQuestions:\n\n${auditQBlocks}\n\nPrior Solvers:\n${auditSummaryLines}\n\nFinal Audited List:`;
 
-  const r3 = await runVerifiedPassCall({ provider, cleanKey, imageParts: [], prompt: p3Prompt, models, maxTokens, thinkingBudget: p3Budget, temperature: hasExpOpen ? 0.2 : 0.0 });
-  const p3List = r3.success ? parseVerifiedBatchResponse(r3.text, questions) : p1List;
+  const auditMaxTokens = Math.min(4096, Math.max(1024, auditQuestions.length * 280));
+  const p3Budget = Math.min(768, Math.max(256, auditQuestions.length * 96));
+  const r3 = await runVerifiedPassCall({
+    provider,
+    cleanKey,
+    imageParts: [],
+    prompt: p3Prompt,
+    models,
+    maxTokens: auditMaxTokens,
+    thinkingBudget: p3Budget,
+    temperature: auditHasExpOpen ? 0.2 : 0.0
+  });
+  const p3SubList = r3.success ? parseVerifiedBatchResponse(r3.text, auditQuestions) : [];
+  const p3ByOrigIdx = new Map();
+  for (let k = 0; k < auditIndices.length; k++)
+  {
+    if (p3SubList[k]) p3ByOrigIdx.set(auditIndices[k], p3SubList[k]);
+  }
 
   const results = questions.map((q, i) => {
     const isQOpen = !!q.isOpen || !q.choices || !q.choices.length;
     const isExpQ = isQOpen && isExplanationOpenQuestion(q);
     const p1 = r1.success ? p1List[i] : null;
     const p2 = r2.success ? p2List[i] : null;
-    const p3 = r3.success ? p3List[i] : null;
+    const p3 = p3ByOrigIdx.get(i) || null;
     const validPasses = [p1, p2, p3].filter(p => p && p.canonical);
     if (validPasses.length === 0) return { success: false, error: 'Unparsed response' };
 

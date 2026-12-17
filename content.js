@@ -6107,7 +6107,7 @@ const MCSS = '\n  *, *::before, *::after { box-sizing: border-box; margin: 0; pa
       return [];
     }
 
-    async function solveWithVerifiedAI(key, slide, context = '') {
+    async function solveWithVerifiedAI(key, slide, context = '', opts = {}) {
       const images = await getSlideSerializedImages(slide);
       const quizContext = context || getPageQuizContext(buildSlideQueryText(slide), slide.frameContext);
       return await new Promise((resolve) => {
@@ -6122,7 +6122,8 @@ const MCSS = '\n  *, *::before, *::after { box-sizing: border-box; margin: 0; pa
           isMultiSelect: !!slide.isMultiSelect,
           context: quizContext,
           images,
-          detailedExplanation: true
+          detailedExplanation: true,
+          singlePass: !!opts.singlePass
         }, (res) => {
           if (chrome.runtime.lastError) {
             const msg = chrome.runtime.lastError.message || 'Background connection failed';
@@ -6498,12 +6499,9 @@ const MCSS = '\n  *, *::before, *::after { box-sizing: border-box; margin: 0; pa
           const textOnlySlides = remainingToSolve.filter(s => !(s.images?.length > 0) && !(s.rawImages?.length > 0));
           const imageSlides = remainingToSolve.filter(s => (s.images?.length > 0) || (s.rawImages?.length > 0));
 
-          // 1. Batch-verify ALL text-only questions at once (chunks of 25 -> 2-3 API calls total for an entire quiz!)
-          for (let start = 0; start < textOnlySlides.length; start += 25) {
-            if (myGen !== solveGen) return;
-            const chunk = textOnlySlides.slice(start, start + 25);
-            setIconLabel(aiStatus, 'search', `Verifying ${chunk.length} question(s) (2-3 step AI check)...`, 12);
-
+          const runVerifiedBatchChunk = async (chunk, statusText) => {
+            if (!chunk.length || myGen !== solveGen) return;
+            setIconLabel(aiStatus, 'search', statusText, 12);
             const batchQuery = chunk.map(s => buildSlideQueryText(s)).join('\n');
             const batchCtx = getPageQuizContext(batchQuery, chunk[0]?.frameContext);
             const payload = chunk.map(s => ({
@@ -6547,33 +6545,59 @@ const MCSS = '\n  *, *::before, *::after { box-sizing: border-box; margin: 0; pa
               syncPageHighlightAndSelect();
             } else if (batchRes?.error) {
               lastSolverError = batchRes.error;
-              if (isHardTerminalErr(batchRes.error)) break;
             }
+          };
+
+          // 1. Batch-verify text-only questions in chunks of 40 (so <=40 questions finish in 1 batch!)
+          for (let start = 0; start < textOnlySlides.length; start += 40) {
+            if (myGen !== solveGen || isHardTerminalErr(lastSolverError)) break;
+            const chunk = textOnlySlides.slice(start, start + 40);
+            await runVerifiedBatchChunk(chunk, `Verifying ${chunk.length} question(s) (2-3 step AI check)...`);
+            if (isHardTerminalErr(lastSolverError)) break;
           }
 
-          // 2. Solve image questions + any remaining unsolved text-only questions individually via 3-pass SOLVE_VERIFIED
-          const fallbackSlides = [
-            ...imageSlides,
-            ...textOnlySlides.filter(s => !isSlideSolved(s))
-          ];
-          if (!isHardTerminalErr(lastSolverError)) {
-            for (let i = 0; i < fallbackSlides.length; i++) {
-              if (myGen !== solveGen) return;
-              const slide = fallbackSlides[i];
-              if (isSlideSolved(slide)) continue;
-              const slideIdx = allSlides.indexOf(slide);
-              setIconLabel(aiStatus, 'search', `Verifying Q${i + 1}/${fallbackSlides.length} (3-pass check)...`, 12);
+          // 2. Retry any missed text-only questions together in ONE single batch instead of 1-by-1 calls
+          const missedTextSlides = textOnlySlides.filter(s => !isSlideSolved(s));
+          if (missedTextSlides.length > 0 && myGen === solveGen && !isHardTerminalErr(lastSolverError)) {
+            await runVerifiedBatchChunk(missedTextSlides, `Retrying ${missedTextSlides.length} missed question(s) in 1 batch...`);
+          }
 
-              const vRes = await solveWithVerifiedAI(key, slide, getPageQuizContext(buildSlideQueryText(slide), slide.frameContext));
-              if (myGen !== solveGen) return;
+          // 3. Solve image questions (1 image = full 2-3 pass; 2+ images = low-quota singlePass worker pool, concurrency 2)
+          if (imageSlides.length > 0 && !isHardTerminalErr(lastSolverError)) {
+            const useBulkSinglePass = imageSlides.length >= 2;
+            const workerCount = useBulkSinglePass ? Math.min(2, imageSlides.length) : 1;
+            let nextImgIdx = 0;
+            let completedImgs = 0;
 
-              if (applyVerifiedResultToSlide(slide, slideIdx, vRes)) {
-                solvedCount++;
-                syncPageHighlightAndSelect();
-              } else if (isHardTerminalErr(lastSolverError)) {
-                break;
+            const imgWorker = async (workerSlot) => {
+              if (workerSlot > 0) await new Promise(r => setTimeout(r, 200 * workerSlot));
+              while (myGen === solveGen && !isHardTerminalErr(lastSolverError)) {
+                const idx = nextImgIdx++;
+                if (idx >= imageSlides.length) break;
+                const slide = imageSlides[idx];
+                if (isSlideSolved(slide)) continue;
+                const slideIdx = allSlides.indexOf(slide);
+                setIconLabel(
+                  aiStatus,
+                  'search',
+                  `Solving image ${Math.min(imageSlides.length, ++completedImgs)}/${imageSlides.length}...`,
+                  12
+                );
+                const vRes = await solveWithVerifiedAI(
+                  key,
+                  slide,
+                  getPageQuizContext(buildSlideQueryText(slide), slide.frameContext),
+                  { singlePass: useBulkSinglePass }
+                );
+                if (myGen !== solveGen) return;
+                if (applyVerifiedResultToSlide(slide, slideIdx, vRes)) {
+                  solvedCount++;
+                  syncPageHighlightAndSelect();
+                }
               }
-            }
+            };
+
+            await Promise.all(Array.from({ length: workerCount }, (_, slot) => imgWorker(slot)));
           }
         }
         catch (err) {
