@@ -2362,7 +2362,9 @@ function parseVerifiedResponse(rawText, { isOpen, isMultiSelect, choices })
 
 /* -- 2-3 PASS VERIFIED SOLVER (VISION + CROSS-MODEL VERIFICATION + EXPLANATION) -- */
 const SPECIFICITY_RULE =
-  'SPECIFICITY & ACCURACY RULE: Carefully compare every option against the exact technical wording, mechanism, or architecture asked (including negations like NOT/EXCEPT/FALSE). When two choices look plausible, pick the most accurate and specific canonical textbook/documentation answer rather than a vague or exaggerated trap.';
+  'SPECIFICITY & QUIZ-INTENT RULE: Compare every option against the core signature mechanism, primary risk, or exact taxonomy asked (including negations like NOT/EXCEPT/FALSE). ' +
+  'Prefer the option that uniquely captures the main textbook/course takeaway for that specific feature over generic filler distractors (such as vague "Performance impacts" or "Increased complexity") that could apply to almost anything. ' +
+  'In live or course quizzes (e.g. Mentimeter, Kahoot, university tests), instructors sometimes use strong or colloquial phrasing for a real mechanism (for example, saying "entire database can be dropped" to mean unintended cascading deletes wiping out connected records) - judge by the intended core concept rather than pedantically rejecting the primary risk over literal terminology wording.';
 
 async function runVerifiedPassCall({ provider, cleanKey, imageParts, prompt, models, maxTokens, keepThinking, thinkingBudget, temperature, timeoutMs = 18000 })
 {
@@ -2444,13 +2446,13 @@ async function handleVerifiedSolve({ key, question, choices, isOpen, isMultiSele
     `${answerFormatSpec}`;
 
   const p2Prompt =
-    `You are an independent reviewer solving this question from scratch by verification and edge-case testing.\n` +
+    `You are an independent quiz-intent and distractor reviewer solving this question from scratch.\n` +
     `${SPECIFICITY_RULE}\n` +
     (isOpenQuestion
       ? (isExpOpen
         ? `Verify every concept, fact, and any attached image(s), then write your own accurate casual student-to-student answer.\n${STUDENT_STYLE_RULES}\n`
         : `Re-derive or verify the exact answer independently, double-checking formulas, calculations, definitions, units, and any attached image(s).\n`)
-      : `Evaluate EVERY option (A through ${String.fromCharCode(64 + choices.length)}) individually as TRUE or FALSE with justification, paying special attention to negations, partial truths, and any attached image(s).\n`) +
+      : `Evaluate EVERY option (A through ${String.fromCharCode(64 + choices.length)}) by asking: (1) Which option describes the unique, signature consequence or exact category specifically taught for this topic (even if informally or dramatically worded by a quiz author)? (2) Which options are generic catch-all distractors that could apply to almost any feature? Double-check negations ("NOT"/"EXCEPT"/"FALSE") and any attached image(s).\n`) +
     `\n${questionBlock}\n` +
     `End with these EXACT last lines:\n` +
     `${answerFormatSpec}`;
@@ -2681,21 +2683,18 @@ async function handleCustomQuizSolve({ key, fallbackGeminiKey, question, choices
     );
   };
 
-  const specificityRule =
-    'SPECIFICITY RULE: When two options or categories seem related, select the MOST SPECIFIC category that directly matches the exact technical mechanism, component, or architecture described in the scenario rather than a broad generic umbrella category.';
-
   if (speedMode === 'verify')
   {
     const pass2Models = models.length > 1 ? [...models.slice(1), models[0]] : models;
     const p1Prompt =
       `You are an authoritative university exam solver. Accuracy comes first.\n` +
       `Carefully read every word, negation ("NOT", "EXCEPT", "FALSE"), and inspect any attached image(s).\n` +
-      `${specificityRule}\n\n` +
+      `${SPECIFICITY_RULE}\n\n` +
       `${questionBlock}\nEnd with these EXACT last lines:\n${answerSpec}`;
     const p2Prompt =
-      `You are an independent reviewer verifying this question from scratch.\n` +
-      `Double-check negations, edge cases, exact technical terminology, and any attached image(s).\n` +
-      `${specificityRule}\n\n` +
+      `You are an independent quiz-intent and distractor reviewer verifying this question from scratch.\n` +
+      `Identify the feature's signature primary takeaway vs generic catch-all distractors, account for informal instructor phrasing, and double-check negations and any attached image(s).\n` +
+      `${SPECIFICITY_RULE}\n\n` +
       `${questionBlock}\nEnd with these EXACT last lines:\n${answerSpec}`;
 
     const [r1, r2] = await Promise.all([
@@ -2763,7 +2762,7 @@ async function handleCustomQuizSolve({ key, fallbackGeminiKey, question, choices
   const fastPrompt =
     `You are a fast, highly accurate exam solver.\n` +
     `Read every word carefully (watch for "NOT", "EXCEPT", "FALSE") and inspect any attached image(s).\n` +
-    `${specificityRule}\n\n` +
+    `${SPECIFICITY_RULE}\n\n` +
     `${questionBlock}\nEnd with these EXACT last lines:\n${answerSpec}`;
 
   const res = await runSinglePass(fastPrompt, 0.0, { modelList: models, thinkingBudget: 512 });
@@ -2915,7 +2914,7 @@ async function handleVerifiedBatchSolve({ key, questions, context, provider = 'g
     `${contextHeader}${formatRules}\nQuestions:\n\n${qBlocks}\n\nVerified List:`;
 
   const p2Prompt =
-    `You are an independent reviewer checking all ${questions.length} questions from scratch using option elimination and edge-case checks (negations, definitions).\n` +
+    `You are an independent reviewer checking all ${questions.length} questions from scratch by identifying each feature's signature primary takeaway vs generic filler distractors, checking informal quiz-author wording, negations, and exact taxonomy.\n` +
     `${contextHeader}${formatRules}\nQuestions:\n\n${qBlocks}\n\nIndependent Verification List:`;
 
   const p1Budget = Math.min(1536, Math.max(512, questions.length * 128));
